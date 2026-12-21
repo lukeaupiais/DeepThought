@@ -7,7 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought.analysis.tools.data_contracts.tables import extract_ddl
+from deepthought.analysis.tools.data_contracts.tables import (
+    extract_ddl,
+    objection_snake_case,
+)
 from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
@@ -184,6 +187,76 @@ class IndexClauseTests(unittest.TestCase):
             b"  CONSTRAINT t_fk FOREIGN KEY (gym_id) REFERENCES g(id)\n);",
         )
         self.assertEqual([c[0] for c in table.columns], ["id", "gym_id"])
+
+
+MAPPED_CONFIG = """const { knexSnakeCaseMappers } = require('objection');
+module.exports = { client: 'pg', ...knexSnakeCaseMappers() };
+"""
+
+MAPPED_MIGRATION = """exports.up = (knex) =>
+  knex.schema.createTable('userProfiles', (t) => {
+    t.increments();
+    t.string('displayName');
+    t.integer('userId');
+  });
+"""
+
+MAPPED_QUERIES = """import knex from 'knex';
+import config from '../knexfile';
+const db = knex(config);
+
+export const byUser = (userId: number) =>
+  db('userProfiles').select('displayName').where({ userId });
+"""
+
+
+@unittest.skipUnless(READY, "tree-sitter TypeScript grammar not installed")
+class IdentifierMapperTests(unittest.TestCase):
+    def test_a_configured_mapper_names_tables_and_columns(self):
+        output = analyze(
+            {
+                "package.json": PACKAGE,
+                "knexfile.js": MAPPED_CONFIG,
+                "migrations/001_profiles.js": MAPPED_MIGRATION,
+                "src/profiles.ts": MAPPED_QUERIES,
+            }
+        )
+        self.assertEqual(
+            links(output, "READS_COLUMN"),
+            [
+                ("READS_COLUMN", "byUser", "user_profiles::column::display_name"),
+                ("READS_COLUMN", "byUser", "user_profiles::column::user_id"),
+            ],
+        )
+
+    def test_without_a_mapper_names_stay_as_written(self):
+        output = analyze(
+            {
+                "package.json": PACKAGE,
+                "migrations/001_profiles.js": MAPPED_MIGRATION,
+                "src/profiles.ts": MAPPED_QUERIES.replace("../knexfile", "./c"),
+            }
+        )
+        self.assertEqual(
+            links(output, "READS_COLUMN"),
+            [
+                ("READS_COLUMN", "byUser", "userprofiles::column::displayname"),
+                ("READS_COLUMN", "byUser", "userprofiles::column::userid"),
+            ],
+        )
+
+    def test_objection_snake_case_options(self):
+        # Checked against objection 3.9.6's snakeCaseMappers().format.
+        self.assertEqual(objection_snake_case("userId"), "user_id")
+        self.assertEqual(objection_snake_case("fooBAR"), "foo_bar")
+        self.assertEqual(
+            objection_snake_case("fooBAR", {"underscoreBetweenUppercaseLetters"}),
+            "foo_b_a_r",
+        )
+        self.assertEqual(
+            objection_snake_case("foo1", {"underscoreBeforeDigits"}), "foo_1"
+        )
+        self.assertEqual(objection_snake_case("ID"), "id")
 
 
 if __name__ == "__main__":

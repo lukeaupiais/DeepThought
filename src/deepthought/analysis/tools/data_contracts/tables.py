@@ -14977,6 +14977,124 @@ def _knex_names(node, content, keys=False):
     return [name]
 
 
+# Objection's knexSnakeCaseMappers: knex config (wrapIdentifier and
+# postProcessResponse) that writes every identifier the code names in
+# camelCase as snake_case. Its options, as objection documents them.
+KNEX_MAPPER_MODULE = "objection"
+KNEX_MAPPER_OPTIONS = (
+    "upperCase",
+    "underscoreBeforeDigits",
+    "underscoreBetweenUppercaseLetters",
+    "noDoubleUnderscores",
+)
+
+
+def objection_snake_case(text, options=()):
+    """objection 3's snakeCase (lib/utils/identifierMapping.js), which
+    knexSnakeCaseMappers applies to each identifier; ``options`` holds the
+    names of the options set true."""
+    if not text:
+        return text
+    upper, lower = text.upper(), text.lower()
+    if len(upper) != len(text) or len(lower) != len(text):
+        return text  # Case changes the length: left as written.
+    out = lower[0]
+    for i in range(1, len(text)):
+        char, prev = text[i], text[i - 1]
+        insert = "noDoubleUnderscores" not in options or prev != "_"
+        if (
+            "underscoreBeforeDigits" in options
+            and char.isdigit()
+            and not prev.isdigit()
+        ):
+            out += "_" + char if insert else char
+            continue
+        if char == upper[i] and upper[i] != lower[i]:
+            prev_upper = prev == upper[i - 1] and upper[i - 1] != lower[i - 1]
+            if insert and (
+                "underscoreBetweenUppercaseLetters" in options or not prev_upper
+            ):
+                out += "_" + lower[i]
+            else:
+                out += lower[i]
+        else:
+            out += char
+    return out.upper() if "upperCase" in options else out
+
+
+def knex_identifier_mapper(tree, content):
+    """The options (a frozenset of the true ones) of the knexSnakeCaseMappers
+    a file calls, imported from objection, or None when it calls none or
+    passes options the code does not fix."""
+    if b"knexSnakeCaseMappers" not in content:
+        return None
+    bindings = script_bindings(tree.root_node, content)
+    local = {
+        name
+        for name, (module, imported) in bindings.items()
+        if module == KNEX_MAPPER_MODULE and imported == "knexSnakeCaseMappers"
+    }
+    found = None
+    for call in _descendants(tree.root_node, "call_expression"):
+        function = _unwrap(call.child_by_field_name("function"))
+        if function is None:
+            continue
+        if function.type == "identifier":
+            named = _text(function, content) in local
+        elif function.type == "member_expression":
+            obj = function.child_by_field_name("object")
+            named = (
+                _text(function.child_by_field_name("property"), content)
+                == "knexSnakeCaseMappers"
+                and obj is not None
+                and bindings.get(_text(obj, content), ("", ""))[0] == KNEX_MAPPER_MODULE
+            )
+        else:
+            named = False
+        if not named:
+            continue
+        arguments = call.child_by_field_name("arguments")
+        args = [c for c in arguments.named_children if c.type != "comment"]
+        options = set()
+        if args:
+            if args[0].type != "object":
+                return None
+            for pair in args[0].named_children:
+                key = _script_key(pair.child_by_field_name("key"), content)
+                value = pair.child_by_field_name("value")
+                if (
+                    pair.type != "pair"
+                    or key not in KNEX_MAPPER_OPTIONS
+                    or value is None
+                    or value.type not in ("true", "false")
+                ):
+                    if key in ("preserveJsonKeys",) and pair.type == "pair":
+                        continue
+                    return None
+                if value.type == "true":
+                    options.add(key)
+        if found is not None and found != frozenset(options):
+            return None  # Two configurations: which one runs is not fixed.
+        found = frozenset(options)
+    return found
+
+
+def _knex_mapped(text, mapper):
+    """``text`` (an identifier, ``t.c`` or ``t AS a``) with each name part
+    mapped by ``mapper`` (objection_snake_case options), as the configured
+    wrapIdentifier writes it."""
+    if mapper is None:
+        return text
+    return re.sub(
+        r"(?<![\w\x00])[A-Za-z_]\w*",
+        lambda m: (
+            m.group()
+            if m.group().upper() in ("AS", "ON", "AND")
+            else objection_snake_case(m.group(), mapper)
+        ),
+        text,
+    )
+
 def _knex_table_sql(text):
     """``t`` or ``t AS a`` of a Knex table argument (``'schema.t as a'``),
     or None when it is no plain name."""
@@ -14990,7 +15108,7 @@ def _knex_table_sql(text):
     return match.group(1) + (f" AS {match.group(2)}" if match.group(2) else "")
 
 
-def _knex_join(method, args, content):
+def _knex_join(method, args, content, mapper=None):
     """`` JOIN t AS a ON x = y`` of a Knex join call: its table, then two
     columns (with an operator between them, or not), or an object of
     columns joined to columns; None when the code does not fix them (a
@@ -15012,7 +15130,9 @@ def _knex_join(method, args, content):
     }.get(method, "JOIN")
     rest = [_unwrap(a) for a in args[1:]]
     if not rest:
-        return f" {kind} {table}" if method == "crossJoin" else None
+        return (
+            f" {kind} {_knex_mapped(table, mapper)}" if method == "crossJoin" else None
+        )
     pairs = []
     if len(rest) == 1 and rest[0] is not None and rest[0].type == "object":
         for pair in rest[0].named_children:
@@ -15031,10 +15151,13 @@ def _knex_join(method, args, content):
     column = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?")
     if not all(column.fullmatch(a) and column.fullmatch(b) for a, b in pairs):
         return None
-    return f" {kind} {table} ON " + " AND ".join(f"{a} = {b}" for a, b in pairs)
+    table = _knex_mapped(table, mapper)
+    return f" {kind} {table} ON " + " AND ".join(
+        f"{_knex_mapped(a, mapper)} = {_knex_mapped(b, mapper)}" for a, b in pairs
+    )
 
 
-def _knex_statement(table, calls, content, writes):
+def _knex_statement(table, calls, content, writes, mapper=None):
     """A Knex query written out as SQL, for its columns: ``calls`` are
     (method, argument nodes) of the chain on one table. Selected columns
     (select, first, pluck, column, distinct, returning), the columns
@@ -15051,7 +15174,7 @@ def _knex_statement(table, calls, content, writes):
         if "Raw" in method:
             return ""
         if method in KNEX_TABLE_METHODS - {"table", "from", "into"}:
-            joined = _knex_join(method, args, content)
+            joined = _knex_join(method, args, content, mapper)
             if joined is None:
                 return ""
             joins.append(joined)
@@ -15094,6 +15217,11 @@ def _knex_statement(table, calls, content, writes):
             if not names:
                 return ""
             sets.extend(names)
+    # The names as the configured identifier mapper writes them.
+    table = _knex_mapped(table, mapper)
+    columns = [_knex_mapped(c, mapper) for c in columns]
+    conditions = [_knex_mapped(c, mapper) for c in conditions]
+    sets = [_knex_mapped(c, mapper) for c in sets]
     where = (
         " WHERE " + " AND ".join(f"{c} = ?" for c in dict.fromkeys(conditions))
         if conditions
@@ -15253,7 +15381,9 @@ def _knex_table(name):
     return name or None
 
 
-def extract_knex(tree, content, file, definitions, project=False, constants=None):
+def extract_knex(
+    tree, content, file, definitions, project=False, constants=None, mapper=None
+):
     """Tables of Knex queries in a file that imports knex or lies below a
     package.json depending on it (``project``). A Knex instance is a name
     ``knex`` or a ``.knex`` (or private ``.#knex``) property, a name the file binds to a call of the
@@ -15642,6 +15772,8 @@ def extract_knex(tree, content, file, definitions, project=False, constants=None
         table = _knex_table(name)
         if table is None or (not declares and table.lower() in ctes):
             continue
+        # The table as the configured identifier mapper writes it.
+        table = _knex_mapped(table, mapper)
         above, top = chain_above(call)
         methods = set(below) | set(above)
         held = None if declares else held_methods(top)
@@ -15663,7 +15795,7 @@ def extract_knex(tree, content, file, definitions, project=False, constants=None
             )
             calls = chain_calls(call, top)
             if written and held is None:
-                texts = (_knex_statement(written, calls, content, writes),)
+                texts = (_knex_statement(written, calls, content, writes, mapper),)
             elif written:
                 # A query held in a variable: the calls made on it later in
                 # the function build on it (Knex builders change in place),
@@ -15677,12 +15809,13 @@ def extract_knex(tree, content, file, definitions, project=False, constants=None
                             calls + [c for c in later if c[0] not in KNEX_WRITES],
                             content,
                             False,
+                            mapper,
                         )
                         if reads
                         else ""
                     ),
                     (
-                        _knex_statement(written, calls + later, content, True)
+                        _knex_statement(written, calls + later, content, True, mapper)
                         if writes
                         else ""
                     ),
@@ -15741,7 +15874,7 @@ KNEX_COLUMN_TYPES = frozenset(
 )
 
 
-def extract_knex_schema(tree, content, file, constants=None):
+def extract_knex_schema(tree, content, file, constants=None, mapper=None):
     """[(line, SQL text, column lines)] of the Knex schema builder calls of
     a migration file (column lines: where each column of a CREATE TABLE is
     added, one column a line of the text after its first), written out as SQL so its migrations replay as SQL files do:
@@ -15826,7 +15959,7 @@ def extract_knex_schema(tree, content, file, constants=None):
         )
         if text is None or not re.fullmatch(r"[A-Za-z_][\w.]*", text.strip()):
             return None
-        return text.strip().rsplit(".", 1)[-1]
+        return _knex_mapped(text.strip().rsplit(".", 1)[-1], mapper)
 
     statements = []
     for call in _descendants(tree.root_node, "call_expression"):

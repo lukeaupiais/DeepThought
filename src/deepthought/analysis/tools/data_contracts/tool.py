@@ -171,6 +171,7 @@ from .tables import (
     extract_mongodb_collections,
     extract_knex,
     extract_knex_schema,
+    knex_identifier_mapper,
     knex_schema_ddl,
     extract_kysely,
     imports_kysely,
@@ -2620,11 +2621,41 @@ class DataContractTool(AnalysisTool):
         # Knex schema builder migrations, written out as SQL and replayed
         # per directory as SQL migration files are.
         knex_constants = _script_module_constants(result, script_trees)
+        # Identifier mappers a Node package configures for its Knex
+        # instances (objection's knexSnakeCaseMappers): the package's
+        # queries and migrations name tables and columns through them.
+        node_packages = {
+            path.rpartition("/")[0]
+            for path in _sql_files(root, include, exclude, "package.json")
+            if path.endswith("package.json")
+        }
+
+        def package_of(path):
+            directory = path.rpartition("/")[0]
+            while directory not in node_packages and directory:
+                directory = directory.rpartition("/")[0]
+            return directory
+
+        package_mappers = defaultdict(set)
+        for file, content, tree in script_trees:
+            options = knex_identifier_mapper(tree, content)
+            if options is not None:
+                package_mappers[package_of(file)].add(options)
+        # A package configuring two different mappers fixes neither.
+        knex_mappers = {
+            package: next(iter(found))
+            for package, found in package_mappers.items()
+            if len(found) == 1
+        }
         knex_migrations = defaultdict(list)
         knex_schema_files = set()
         for file, content, tree in script_trees:
             statements = extract_knex_schema(
-                tree, content, file, knex_constants.get(file)
+                tree,
+                content,
+                file,
+                knex_constants.get(file),
+                knex_mappers.get(package_of(file)),
             )
             if statements:
                 created, changes = knex_schema_ddl(file, statements)
@@ -7116,6 +7147,7 @@ class DataContractTool(AnalysisTool):
                 result.definitions,
                 project=enclosing(knex_packages, file) is not None,
                 constants=knex_constants.get(file),
+                mapper=knex_mappers.get(package_of(file)),
             ):
                 target = table(use.file, table_key(use.table))
                 extra = {"line": use.line, "column": use.column}
