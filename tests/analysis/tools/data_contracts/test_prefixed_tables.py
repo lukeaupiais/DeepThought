@@ -2,7 +2,9 @@
 table prefix: ``tablePrefix + "blocks"``, ``f"{prefix}users"``,
 ```${prefix}users```) reach the table of that name the repository
 declares, and SQL migrations rendered from a template
-(``CREATE TABLE {{.prefix}}users``) declare their tables."""
+(``CREATE TABLE {{.prefix}}users``) declare their tables, as does a
+CREATE TABLE the code runs itself. The columns such statements read and
+write are linked once their tables are known."""
 
 import asyncio
 import importlib.util
@@ -124,6 +126,104 @@ class ResolutionTests(unittest.TestCase):
             and r.properties.get("table_prefix_unknown")
         )
         self.assertEqual(linked, [("READS", "users")])
+
+
+def links(output, *types):
+    return sorted(
+        (r.type, r.target_match["qualified_name"].split("::", 2)[2])
+        for r in output.relationships
+        if r.type in types
+    )
+
+
+@unittest.skipUnless(READY, "tree-sitter Python grammar not installed")
+class CodeCreatedTableTests(unittest.TestCase):
+    def test_a_table_the_code_creates_is_declared_and_its_columns_read(self):
+        output = analyze(
+            {
+                "app/store.py": (
+                    "import sqlite3\n\n"
+                    "class Store:\n"
+                    "    def setup(self, db):\n"
+                    '        db.execute(f"""CREATE TABLE IF NOT EXISTS '
+                    "{self.prefix}_orders (\n"
+                    "            id TEXT PRIMARY KEY,\n"
+                    "            amount REAL\n"
+                    '        )""")\n\n'
+                    "    def save(self, db, order):\n"
+                    "        db.execute(\n"
+                    '            f"INSERT INTO {self.prefix}_orders (id, amount) '
+                    'VALUES (?, ?)",\n'
+                    "            (order.id, order.amount),\n"
+                    "        )\n\n"
+                    "    def total(self, db):\n"
+                    "        return db.execute(\n"
+                    '            f"SELECT sum(amount) FROM {self.prefix}_orders"\n'
+                    "        )\n"
+                ),
+            }
+        )
+        tables = {n.properties["name"] for n in output.nodes if "DbTable" in n.labels}
+        self.assertEqual(tables, {"_orders"})
+        self.assertEqual(
+            links(output, "READS", "WRITES"),
+            [("READS", "db-table::_orders"), ("WRITES", "db-table::_orders")],
+        )
+        self.assertEqual(
+            links(output, "READS_COLUMN", "WRITES_COLUMN"),
+            [
+                ("READS_COLUMN", "db-table::_orders::column::amount"),
+                ("WRITES_COLUMN", "db-table::_orders::column::amount"),
+                ("WRITES_COLUMN", "db-table::_orders::column::id"),
+            ],
+        )
+        metrics = output.metadata.custom_metrics
+        self.assertEqual(metrics["prefixed_tables_resolved"], 2)
+        self.assertEqual(metrics["prefixed_statements_columns_read"], 2)
+
+    def test_prose_about_creating_a_table_declares_nothing(self):
+        output = analyze({"app/help.py": 'HELP = "create table rows from the form"\n'})
+        self.assertFalse(any("DbTable" in n.labels for n in output.nodes))
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("tree_sitter_typescript"),
+        "tree-sitter TypeScript grammar not installed",
+    )
+    def test_statements_kept_in_a_list_declare_their_tables(self):
+        output = analyze(
+            {
+                "src/store.ts": (
+                    "import { Client } from 'pg';\n"
+                    "export class Store {\n"
+                    "  constructor(private client: Client, private prefix: string) {}\n"
+                    "  async setup() {\n"
+                    "    const queries = [\n"
+                    "      `CREATE TABLE IF NOT EXISTS ${this.prefix}keyvalue (\n"
+                    "        key VARCHAR(255) PRIMARY KEY,\n"
+                    "        value JSONB\n"
+                    "      )`,\n"
+                    "    ];\n"
+                    "    for (const query of queries) await this.client.query(query);\n"
+                    "  }\n"
+                    "  async get(key: string) {\n"
+                    "    return this.client.query(\n"
+                    "      `SELECT value FROM ${this.prefix}keyvalue WHERE key = $1`,\n"
+                    "      [key],\n"
+                    "    );\n"
+                    "  }\n"
+                    "}\n"
+                ),
+            },
+            {"typescript"},
+        )
+        self.assertEqual(links(output, "READS"), [("READS", "db-table::keyvalue")])
+        self.assertEqual(
+            links(output, "READS_COLUMN"),
+            [
+                ("READS_COLUMN", "db-table::keyvalue::column::key"),
+                ("READS_COLUMN", "db-table::keyvalue::column::value"),
+            ],
+        )
 
 
 if __name__ == "__main__":

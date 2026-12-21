@@ -11833,9 +11833,24 @@ table.
   MAPS_TO), with `table_prefix_unknown` on the edge. A marked name no
   declared table matches makes no table. The metrics
   `prefixed_tables_resolved` and `prefixed_tables_undeclared` count both.
-  Columns are not read from such statements.
+- Applications with a configured prefix often make their tables at start-up
+  rather than in migrations: a CREATE TABLE in SQL text the code runs (a
+  driver call, or SQL text written anywhere, in Python, JavaScript,
+  TypeScript or Go) declares its table and columns
+  (`data-contracts.code-create-table`, `data-contracts.code-column`), a
+  name after a prefix by the name written. Text written anywhere counts only
+  when the name is followed by a column list or `AS`, so "create table rows
+  from the form" declares nothing. A file whose schema statements a
+  migration reader already replays (Go's go-code, which applies drops) is
+  left to it.
+- Once every table a prefixed statement names is declared, the statement
+  is read again by sqlglot without the prefixes, and its column reads and
+  writes are linked (metric `prefixed_statements_columns_read`). Statements
+  built by Go query builders get no columns this way.
 
 | App (untuned) | Before | After |
 |---|---|---|
 | focalboard server (squirrel, templated migrations) | 71 READS/WRITES, 31 tables | 194, 46 tables; 84 prefixed links, 19 to names it never declares |
 | mattermost-plugin-user-survey (squirrel, templated migrations) | 0 tables, 0 links | 2 tables, 16 links, all resolved |
+| NexusTrader (Python, psycopg/asyncpg, tables made in code) | 0 tables, 32 prefixed names unmatched | 7 tables, 32 links all resolved, 107 column links |
+| GamificationKit (TypeScript, pg, tables made in code) | 0 tables, 33 prefixed names unmatched | 5 tables, 33 links all resolved, 91 column links |

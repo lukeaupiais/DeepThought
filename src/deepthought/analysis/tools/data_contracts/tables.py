@@ -1329,11 +1329,18 @@ class Statement:
     # catalog schema (``catalog_name``): kept apart from ``reads``, which
     # holds the application's tables.
     catalogs: tuple[str, ...] = _field(default=(), compare=False, repr=False)
+    # The tables a CREATE TABLE in it declares (``Ddl``, lines counted from
+    # the statement's first): code that makes its own tables declares them,
+    # a name after a prefix the code does not fix by the name.
+    created: tuple = _field(default=(), compare=False, repr=False)
+    # The text as written, when a table name in it follows a prefix the
+    # code does not fix: with the names resolved, sqlglot reads its columns.
+    prefixed_text: str = _field(default="", compare=False, repr=False)
 
     def names_tables(self):
-        """Whether it names any table: the application's or a system
-        catalog."""
-        return bool(self.reads or self.writes or self.catalogs)
+        """Whether it names any table: the application's (read, written
+        or created) or a system catalog."""
+        return bool(self.reads or self.writes or self.catalogs or self.created)
 
 
 def _word(token):
@@ -1408,6 +1415,39 @@ def catalog_name(parts):
 SQL_DIALECTS = ("postgres", "mysql", "sqlite", "tsql", "oracle", None)
 
 
+_CREATE_TABLE = re.compile(
+    r"\bcreate\s+(?:(?:global|local|temp|temporary|unlogged)\s+)*table\b"
+    r"(?:\s+if\s+not\s+exists)?",
+    re.IGNORECASE,
+)
+def _runs_sql(words: list, text: str) -> bool:
+    """Whether a text the code runs is a statement the graph reads: one
+    that reads or writes tables, or a CREATE TABLE the code runs itself
+    (tables an app sets up at start-up rather than in migrations)."""
+    if not words:
+        return False
+    verb = words[0].lower()
+    return verb in SQL_VERBS or (verb == "create" and bool(_CREATE_TABLE.search(text)))
+
+
+# Unknown text right before a name (a configured prefix).
+_NAME_PREFIX = re.compile(r"\x00(?=[A-Za-z_])")
+
+
+def _created_tables(text):
+    """The permanent tables a CREATE TABLE in SQL text code runs declares,
+    a name after a prefix the code does not fix declared by that name."""
+    if not _CREATE_TABLE.search(text):
+        return ()
+    return tuple(extract_ddl("", _NAME_PREFIX.sub("", text).encode()) or ())
+
+
+def unprefixed(text):
+    """SQL text with the unknown prefixes of names dropped, for sqlglot to
+    read the statement's columns against the declared tables."""
+    return _NAME_PREFIX.sub("", text)
+
+
 def statement_tables(text, jpql=False):
     """The tables a SQL statement reads and writes, from sqlglot.
 
@@ -1422,8 +1462,25 @@ def statement_tables(text, jpql=False):
     every other table is read. Common table expression names and ``dual``
     are left out; system catalogs (is_catalog) are listed apart, in
     ``catalogs``; ``schema.table`` gives ``table``."""
+    created = () if jpql else _created_tables(text)
+    if created:
+        # A CREATE TABLE declares its table; it does not read it.
+        names = {d.name for d in created}
+        found = statement_tables(_CREATE_TABLE.sub(" ", text), jpql)
+        return replace(
+            found,
+            reads=tuple(
+                n
+                for n in found.reads
+                if n not in names and n.lstrip("\x00") not in names
+            ),
+            created=created,
+        )
     if jpql or PLACEHOLDER in text:
-        return replace(_token_statement_tables(text, jpql), reader="tokens")
+        found = replace(_token_statement_tables(text, jpql), reader="tokens")
+        if any(n.startswith("\x00") for n in found.reads + found.writes):
+            found = replace(found, prefixed_text=text)
+        return found
     # JDBC and JPA positional parameters (?1), which no dialect reads, are
     # bind markers like ``?``.
     masked = _COMMENT_OR_STRING.sub(_blank, text)
@@ -4866,8 +4923,8 @@ def extract_python_sql(tree, content, file, definitions):
         if text is None:
             continue
         words = re.findall(r"[A-Za-z_]+", _COMMENT_OR_STRING.sub(_blank, text))
-        if not words or words[0].lower() not in SQL_VERBS:
-            continue  # Not a statement that reads or writes tables.
+        if not _runs_sql(words, text):
+            continue  # Not a statement that reads, writes or creates tables.
         # Driver parameter markers (%s, %(name)s) never name a table.
         statement = statement_tables(re.sub(r"%(?:\([^)]*\))?s", "?", text))
         if not statement.names_tables() and PLACEHOLDER in text:
@@ -7326,7 +7383,9 @@ def go_code_migrations(calls):
         texts = next((t for t in call.texts[:first] if t is not None), None)
         if not texts or len(texts) != 1:
             continue
-        text = texts[0]
+        # A name after a prefix the code does not fix declares the table
+        # by the name written.
+        text = unprefixed(texts[0])
         if PLACEHOLDER in text or not _DDL_WORD.search(text):
             continue
         content = text.encode()
@@ -15474,7 +15533,7 @@ def extract_script_sql(tree, content, file, definitions, references=None):
             # template is the statement, whatever the tag is named.
             text = _script_sql_text(arguments, content)
             words = re.findall(r"[A-Za-z_]+", _COMMENT_OR_STRING.sub(_blank, text))
-            if not words or words[0].lower() not in SQL_VERBS:
+            if not _runs_sql(words, text):
                 continue
             statement = statement_tables(re.sub(r"\$\d+", "?", text))
             if not statement.names_tables() and PLACEHOLDER in text:
@@ -15523,8 +15582,8 @@ def extract_script_sql(tree, content, file, definitions, references=None):
         if text is None:
             continue
         words = re.findall(r"[A-Za-z_]+", _COMMENT_OR_STRING.sub(_blank, text))
-        if not words or words[0].lower() not in SQL_VERBS:
-            continue  # Not a statement that reads or writes tables.
+        if not _runs_sql(words, text):
+            continue  # Not a statement that reads, writes or creates tables.
         # Driver parameter markers ($1, ?, :name, @name) never name a table.
         statement = statement_tables(re.sub(r"\$\d+", "?", text))
         if not statement.names_tables() and PLACEHOLDER in text:
@@ -15629,11 +15688,16 @@ def sql_text_statement(text):
     read as a fragment joined in when the whole text does not parse."""
     masked = _COMMENT_OR_STRING.sub(_blank, text)
     first = re.search(r"[A-Za-z_]+", masked)
-    if first is None or first.group().lower() not in SQL_VERBS:
+    if first is None or not _runs_sql([first.group()], text):
         return None
     verb = first.group()
     if verb != verb.upper() and verb != verb.lower():
         return None
+    if verb.lower() == "create":
+        # A CREATE TABLE with its column definitions or its query is SQL;
+        # "create table rows from ..." is a sentence.
+        created = statement_tables(text)
+        return created if created.created and _create_shaped(text) else None
     upper = verb == verb.upper()
     statement = _strict_sql_text(text, upper)
     unparsed = statement is _UNPARSED
@@ -15654,6 +15718,40 @@ def sql_text_statement(text):
         if dropped is not _UNPARSED and dropped is not None:
             statement = dropped
     return None if statement is _UNPARSED else statement
+
+
+
+# CREATE TABLE name, then its column list or AS: what follows the name of a
+# table in SQL ("create table rows from ..." is a sentence).
+_CREATE_SHAPE = re.compile(
+    _CREATE_TABLE.pattern + r"\s+[\w.\"`\[\]]+\s*(?:\(|as\b)", re.IGNORECASE
+)
+
+
+def _create_shaped(text):
+    """Whether text's first statement is a CREATE TABLE that sqlglot reads
+    with column definitions or a query (``AS SELECT``, ``AS TABLE``)."""
+    import sqlglot
+    from sqlglot import exp
+    from sqlglot.errors import SqlglotError
+
+    text = unprefixed(text).split(";")[0]
+    if not _CREATE_SHAPE.search(_COMMENT_OR_STRING.sub(_blank, text)):
+        return False
+    for dialect in SQL_DIALECTS:
+        try:
+            tree = sqlglot.parse_one(text, read=dialect)
+        except (SqlglotError, ValueError, RecursionError):
+            continue
+        if not isinstance(tree, exp.Create) or tree.kind != "TABLE":
+            continue
+        schema = tree.this
+        if tree.expression is not None or (
+            isinstance(schema, exp.Schema)
+            and any(isinstance(e, exp.ColumnDef) for e in schema.expressions)
+        ):
+            return True
+    return False
 
 
 _UNPARSED = object()
@@ -15830,7 +15928,12 @@ def extract_sql_text(tree, content, file, definitions, language, sql_file=None):
     kept = []
     for use in found:
         reads = tuple(r for r in use.statement.reads if r not in ctes)
-        if reads or use.statement.writes or use.statement.catalogs:
+        if (
+            reads
+            or use.statement.writes
+            or use.statement.catalogs
+            or use.statement.created
+        ):
             kept.append(replace(use, statement=replace(use.statement, reads=reads)))
     return kept
 
