@@ -6844,12 +6844,14 @@ _WIRE_NAME = re.compile(rb'"/[A-Za-z_][\w.]*/[A-Za-z_]\w*"')
 
 
 def _go_servers(root, sources):
-    """(GoServers, GoCalls, GoWireCalls): the gRPC and Connect
-    registrations the Go type checker reads in the Go files that may hold
-    one, and the method calls (and wire stub calls) of every Go file of a
-    module that requires gRPC or Connect, or of every module when the
-    repository generates clients (a generated client reaches files through
-    fields and parameters)."""
+    """(GoServers, GoCalls, GoWireCalls, proto dependencies): the gRPC and
+    Connect registrations the Go type checker reads in the Go files that
+    may hold one, and the method calls (and wire stub calls) of every Go
+    file of a module that requires gRPC or Connect, or of every module when
+    the repository generates clients (a generated client reaches files
+    through fields and parameters), and the descriptors of the generated
+    code those files import from other modules (go_facts
+    proto_dependencies)."""
     files = [
         c.file
         for c, content, _ in sources
@@ -6887,7 +6889,7 @@ def _go_servers(root, sources):
         f for f in go_files if any(not d or f.startswith(d + "/") for d in modules)
     ]
     if not files and not clients:
-        return (), (), ()
+        return (), (), (), ()
     facts = go_facts.collect(
         root,
         sorted({*files, *clients}),
@@ -6900,6 +6902,7 @@ def _go_servers(root, sources):
             c for c in facts.calls if c.file in client_files and c.receiver is not None
         ),
         tuple(c for c in facts.wire_calls if c.file in client_files),
+        tuple(facts.proto_dependencies),
     )
 
 
@@ -9449,8 +9452,11 @@ class ServiceContractTool(AnalysisTool):
             ("*",) if file_patterns is None else tuple(file_patterns),
             () if skip_patterns is None else tuple(skip_patterns),
         )
-        go_servers, go_client_calls, go_wire_calls = (
-            _go_servers(root, sources) if protos else ((), (), ())
+        # Without .proto files in the repository, services still come from
+        # the generated code of a module it depends on.
+        servers_found = _go_servers(root, sources)
+        go_servers, go_client_calls, go_wire_calls, go_proto_dependencies = (
+            servers_found
         )
         grpc = grpc_contracts.collect(
             root,
@@ -9462,6 +9468,7 @@ class ServiceContractTool(AnalysisTool):
             servers=go_servers,
             go_calls=go_client_calls,
             wire_calls=go_wire_calls,
+            dependency_descriptors=go_proto_dependencies,
         )
         grpc_messages, grpc_carriers = _go_grpc_carriers(
             root, sources, grpc, result.definitions

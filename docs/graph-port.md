@@ -8634,6 +8634,17 @@ Java, JavaScript and C# sources (`deepthought.analysis.tools.service_contracts.r
   directory the code is committed in). A type links only when a compiled
   `.proto` file of the repository declares its full name. The
   `proto_generated_types` metric counts the links.
+- **Services from a dependency's generated Go code.** A repository that
+  imports its stubs from another module (a shared API module or a
+  published SDK) has no `.proto` file for them. The Go type checker reads
+  the `protoimpl.TypeBuilder` of every `.pb.go` file in the packages the
+  module imports from other modules, resolved as the go command resolves
+  them (module cache, `replace`, vendoring). The services those
+  descriptors declare join the repository's own as `GrpcMethod` nodes, so
+  registrations and stub calls link as they do for in-repository protos.
+  A service a repository `.proto` file declares keeps that declaration,
+  and the first dependency file declaring a service wins. The method's
+  `file_path` is `<import path>/<file>.pb.go`.
 - **Generated Python modules.** A module that protoc's Python generator
   writes registers its file's serialized descriptor: a bytes literal passed
   to `AddSerializedFile` of a descriptor pool (protobuf 3.20 and later), or

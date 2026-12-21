@@ -1489,6 +1489,32 @@ def wire_clients(wire_calls, definitions, repository_id, index, tests=frozenset(
     return calls
 
 
+def dependency_methods(descriptors, declared):
+    """ProtoMethods of the services the serialized FileDescriptorProtos
+    ``descriptors`` ((package, file, bytes)) declare, other than services
+    ``declared`` (the repository's own ProtoMethods) already holds. The
+    first file declaring a service wins: generated code copied into
+    several modules declares the same service each time."""
+    from google.protobuf import descriptor_pb2
+    from google.protobuf.message import DecodeError
+
+    from .protoc import _methods
+
+    known = {m.service for m in declared}
+    found = []
+    for _package, file, data in descriptors:
+        descriptor = descriptor_pb2.FileDescriptorProto()
+        try:
+            descriptor.ParseFromString(data)
+        except DecodeError:
+            continue
+        _, methods, _ = _methods(descriptor, file)
+        services = {m.service for m in methods} - known
+        found.extend(m for m in methods if m.service in services)
+        known |= services
+    return found
+
+
 def collect(
     root,
     sources,
@@ -1499,6 +1525,7 @@ def collect(
     servers=(),
     go_calls=(),
     wire_calls=(),
+    dependency_descriptors=(),
 ):
     """gRPC facts of a repository.
 
@@ -1513,7 +1540,10 @@ def collect(
     wherever the client came from (``typed_clients``). ``wire_calls``
     are the calls of methods generated stubs send on the wire
     (go_facts.GoWireCall, ``wire_clients``), for stubs no generator name
-    rule reads.
+    rule reads. ``dependency_descriptors`` are (package, file, serialized
+    FileDescriptorProto) of generated code the repository imports from
+    other modules (go_facts.proto_dependencies): the services they declare
+    that no repository .proto file declares are served and called too.
     """
     from .protoc import read_protos
 
@@ -1537,6 +1567,7 @@ def collect(
     readers = {
         path: "protoc" if path in compiled else "not_compiled" for path in protos
     }
+    methods.extend(dependency_methods(dependency_descriptors, methods))
     index = ProtoIndex(methods)
     typed, typed_unread, typed_sites = typed_handlers(servers, definitions, index)
     handlers.update(typed)

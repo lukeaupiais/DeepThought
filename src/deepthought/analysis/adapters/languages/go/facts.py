@@ -560,6 +560,10 @@ class GoFacts:
     serves_http: set = field(default_factory=set)
     structs: list[GoStruct] = field(default_factory=list)
     proto_files: list[GoProtoFile] = field(default_factory=list)
+    # (import path, "<import path>/<file>.pb.go", serialized
+    # FileDescriptorProto) of the protoc-gen-go output in packages the
+    # module imports from other modules (gofacts protodependency).
+    proto_dependencies: list[tuple] = field(default_factory=list)
     signatures: list[GoSignature] = field(default_factory=list)
     models: list[GoModel] = field(default_factory=list)
     # Fields and methods template files read off the data the module's
@@ -1900,6 +1904,18 @@ def _read(text, directory, members, facts):
                         else None
                         for t in item.get("types") or ()
                     ),
+                )
+            )
+        elif kind == "protodependency":
+            key = (item["file"], item["line"], "protodependency")
+            if key in seen:
+                continue
+            seen.add(key)
+            facts.proto_dependencies.append(
+                (
+                    item.get("package", ""),
+                    item["file"],
+                    base64.b64decode(item.get("raw") or ""),
                 )
             )
         elif kind == "config_read":
