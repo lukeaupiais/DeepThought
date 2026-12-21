@@ -529,8 +529,12 @@ class GoFacts:
     aliases: list[tuple] = field(default_factory=list)
     constructors: list[GoNew] = field(default_factory=list)
     # (function reference, returned reference) of the module's functions
-    # that return a library-typed variable (a router they build).
+    # that return a library-typed variable (a router they build) or call
+    # result (a query they start).
     returns: list[tuple] = field(default_factory=list)
+    # (call reference, function reference, assigned reference) of calls of
+    # module functions by name whose first result is library-typed.
+    held_calls: list[tuple] = field(default_factory=list)
     # {function reference: GoParams} of the module's functions shaped like a
     # route registration, and the calls of such package functions.
     params: dict = field(default_factory=dict)
@@ -1750,6 +1754,15 @@ def _read(text, directory, members, facts):
                 continue
             seen.add(key)
             facts.returns.append((ref(item["callee"]), ref(item["operand"])))
+        elif kind == "held_call":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], "held_call")
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            facts.held_calls.append(
+                (ref(item.get("self")), ref(item["callee"]), ref(item.get("assigned")))
+            )
         elif kind == "new":
             file = relative(item["file"])
             key = (file, item["line"], item["column"], "new")

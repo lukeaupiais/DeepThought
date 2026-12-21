@@ -186,6 +186,7 @@ from .tables import (
     BEEGO_ORM_MODULES,
     BEEGO_SET_WRITES,
     extract_beego_registrations,
+    go_held_values,
     extract_ent_type,
     extract_ent_predicates,
     ENT_GENERATED,
@@ -6235,7 +6236,12 @@ class DataContractTool(AnalysisTool):
                 found = beego_model(call.types[0])
                 if found is not None:
                     beego_tables.setdefault(beego_names[found[0]], found)
-        beego_chains = {}
+        beego_chains = defaultdict(list)
+        held = (
+            go_held_values(facts.calls, facts.returns, facts.held_calls)
+            if beego_calls
+            else None
+        )
         for call in beego_calls:
             receiver = call.receiver[1].lstrip("*") if call.receiver else ""
             if receiver not in ("Ormer", "TxOrmer", "DQL", "DML", "QueryM2Mer"):
@@ -6258,8 +6264,8 @@ class DataContractTool(AnalysisTool):
                 continue
             target, columns = found
             reads, writes = access
-            if call.method == "QueryTable":
-                beego_chains[call.file, call.line, call.column] = found
+            if call.method == "QueryTable" and call.reference is not None:
+                beego_chains[held(call.reference)].append(found)
             for kind, on in (("READS", reads), ("WRITES", writes)):
                 if on:
                     beego_link(call, kind, target)
@@ -6271,12 +6277,7 @@ class DataContractTool(AnalysisTool):
                     columns,
                     texts_of(call, 1),
                 )
-        for call in beego_calls:
-            found = beego_chains.get((call.file, call.line, call.column))
-            receiver = call.receiver[1].lstrip("*") if call.receiver else ""
-            if found is None or receiver != "QuerySeter":
-                continue
-            target, columns = found
+        def beego_query_seter(call, target, columns):
             if call.method in BEEGO_SET_WRITES:
                 beego_link(call, "WRITES", target)
             elif call.method in BEEGO_COLUMN_READS:
@@ -6286,6 +6287,18 @@ class DataContractTool(AnalysisTool):
                 beego_link(
                     call, "READS_COLUMN", target, columns, [n for n in names if n]
                 )
+
+        # A QuerySeter's calls act on the tables of the QueryTable calls whose
+        # value reaches it, through a chain, a variable or a helper's return.
+        for call in beego_calls:
+            receiver = call.receiver[1].lstrip("*") if call.receiver else ""
+            if receiver != "QuerySeter" or call.operand is None:
+                continue
+            reached = {}
+            for target, columns in beego_chains.get(held(call.operand), ()):
+                reached.setdefault(target, columns)
+            for target, columns in reached.items():
+                beego_query_seter(call, target, columns)
         # Bind each generic lookup's parameter where the declaration is
         # instantiated, following parameters passed on to other generics.
         if gorm_generic:

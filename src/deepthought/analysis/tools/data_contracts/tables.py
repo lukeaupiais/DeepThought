@@ -17041,6 +17041,49 @@ def beego_column_expression(text):
     return name if re.fullmatch(r"[A-Za-z_]\w*", name or "") else None
 
 
+def go_held_values(calls, returns, held_calls=()):
+    """A function giving each gofacts reference the root of the references
+    that hold one value as the code passes it on: a call's result (its own
+    reference) and the variable it is assigned to; the operand of a call
+    that continues it (a method whose receiver's type is its result's,
+    ``qs = qs.Filter(...)``); and a call of a module function with what the
+    function returns (a variable or a call, ``facts.returns``), on a
+    receiver or by name (``facts.held_calls``)."""
+    parent = {}
+
+    def find(x):
+        while parent.setdefault(x, x) != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    returned = defaultdict(list)
+    for function, value in returns:
+        if function is not None and value is not None:
+            returned[function].append(value)
+    for call in calls:
+        if call.reference is None:
+            continue
+        refs = [call.assigned]
+        result = call.result_types[0] if call.result_types else None
+        receiver = (
+            (call.receiver[0], call.receiver[1].lstrip("*")) if call.receiver else None
+        )
+        if result is not None and tuple(result) == receiver:
+            refs.append(call.operand)
+        refs.extend(returned.get(call.callee, ()))
+        for ref in refs:
+            if ref is not None:
+                parent[find(ref)] = find(call.reference)
+    for reference, callee, assigned in held_calls:
+        if reference is None:
+            continue
+        for ref in (assigned, *returned.get(callee, ())):
+            if ref is not None:
+                parent[find(ref)] = find(reference)
+    return find
+
+
 def extract_beego_registrations(tree, content, file):
     """(prefix, suffix, argument line, 0-based column, [(import path, or
     None for the file's own package, type name)]) of each RegisterModel,

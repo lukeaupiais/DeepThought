@@ -407,7 +407,7 @@ class GoRouters:
         # (chi's r.Mount("/ui", web.Mount(...))).
         returned = {}
         for function, variable in facts.returns:
-            if function is not None and variable is not None:
+            if function is not None and variable is not None and variable[0] == "o":
                 returned.setdefault(function, set()).add(variable)
         self.mounted = {}
         for call in facts.calls:
