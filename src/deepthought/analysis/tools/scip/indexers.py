@@ -1500,9 +1500,27 @@ def run_indexer(
                 with _running_alone(), heavy_program(alone=True):
                     limit = _node_heap_limit_mb(env)
                     heap = _indexer_heap_mb()
-                if heap is not None and limit is not None and heap > limit:
+                needed = (
+                    _heap_needed_mb(spec, limit, temporary, before) if whole else None
+                )
+                if (
+                    heap is not None
+                    and limit is not None
+                    and heap > limit
+                    and (needed is None or needed <= heap)
+                ):
                     alone = True
                     continue
+                if needed is not None and heap is not None and needed > heap:
+                    # At the pace it went, a larger heap would run out too:
+                    # the workspace is indexed in parts at once.
+                    log += (
+                        f"\nNode's heap limit ({limit} MB) ran out with a"
+                        f" share of the workspace indexed that puts its need"
+                        f" near {needed} MB, more than the {heap} MB a run"
+                        f" alone would get."
+                    )
+                    break
                 log += (
                     f"\nNode's heap limit ({limit} MB) was too small for this"
                     f" workspace, and {INDEXER_HEAP_SHARE:.0%} of the memory"
@@ -2352,6 +2370,56 @@ def _indexer_heap_mb():
 
     available = _available_mb()
     return None if available is None else int(available * INDEXER_HEAP_SHARE)
+
+
+def _heap_needed_mb(spec, limit, output, inputs):
+    """The heap, in megabytes, a workspace-wide run that ran out of Node's
+    heap at ``limit`` would need at the pace it went: the indexers write
+    each document to ``output`` as they finish it, so the share of the
+    source files among ``inputs`` written tells how far the heap took it.
+    None when that cannot be told (no document written)."""
+    if limit is None:
+        return None
+    sources = sum(1 for path in inputs if Path(path).suffix in spec.source_suffixes)
+    written = _documents_written(output)
+    if not sources or not written:
+        return None
+    return int(limit * sources / min(written, sources))
+
+
+def _documents_written(path):
+    """How many whole documents a SCIP index written up to where its writer
+    stopped holds (the last may be cut short)."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return 0
+    documents, at = 0, 0
+    while at < len(data):
+        tag, at = _varint(data, at)
+        length, at = _varint(data, at)
+        if tag is None or length is None or at + length > len(data):
+            break
+        if tag == _DOCUMENTS_TAG:
+            documents += 1
+        at += length
+    return documents
+
+
+# Index.documents: field 2, length-delimited.
+_DOCUMENTS_TAG = (2 << 3) | 2
+
+
+def _varint(data, at):
+    value = shift = 0
+    while at < len(data):
+        byte = data[at]
+        at += 1
+        value |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return value, at
+        shift += 7
+    return None, at
 
 
 def _heap_slot(spec, root):
