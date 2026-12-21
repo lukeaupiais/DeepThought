@@ -1400,6 +1400,10 @@ _RULE_DATA = (
     "RETURN u AS d "
     "UNION WITH u WHERE COUNT { (u)-[:READS_FIELD|READS_COLUMN]->() } <= 2 "
     "MATCH (u)-[:READS_FIELD|READS_COLUMN]->(d) RETURN d } "
+    # The fields an accessor reads on its own object (what it was built
+    # with) are its state, not data a rule decides about.
+    "WITH u, d WHERE u = d OR NOT EXISTS { MATCH (o)-[:CONTAINS]->(u) "
+    "WHERE (o)-[:CONTAINS]->(d) } "
     "RETURN DISTINCT elementId(d) AS id, d.name AS name"
 )
 # Code reading that data directly, outside the code the rule uses.
@@ -1514,6 +1518,19 @@ def boundary_decisions(plan):
         # A decision given as a whole DECIDE line also answers by that line.
         for line in change.get("lines") or ():
             out[line] = change
+    return out
+
+
+def boundary_commits(plan):
+    """Every decision given by name, in the order given: two decisions on
+    one name (a migration answer, then a contract answer) both stand."""
+    out = []
+    for commit in plan.get("commits") or ():
+        if commit["commit_id"] in (plan.get("reverted") or ()):
+            continue
+        change = commit["change"]
+        if change.get("kind") == "decide_boundary":
+            out.append(change)
     return out
 
 
