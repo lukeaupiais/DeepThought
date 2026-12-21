@@ -43,6 +43,28 @@ class ProjectsTest(unittest.TestCase):
                 {"package.json": json.dumps({"private": True, "workspaces": ["*"]})},
             )
             self.assertEqual(indexers.typescript_projects(scratch), [])
+            # Yarn's object form lists them under "packages"; with only
+            # "nohoist" it names none, and the root is no workspace.
+            write(
+                scratch,
+                {
+                    "package.json": json.dumps(
+                        {"private": True, "workspaces": {"packages": ["*"]}}
+                    )
+                },
+            )
+            self.assertEqual(indexers.typescript_projects(scratch), [])
+            write(
+                scratch,
+                {
+                    "package.json": json.dumps(
+                        {"private": True, "workspaces": {"nohoist": ["**"]}}
+                    )
+                },
+            )
+            self.assertEqual(
+                indexers.typescript_projects(scratch), ["server", "web/app"]
+            )
             (Path(scratch) / "package.json").unlink()
             # A pnpm-workspace.yaml without packages (coder's holds only
             # overrides) is no workspace: each tsconfig project is indexed.
@@ -127,6 +149,35 @@ if __name__ == "__main__":
     and importlib.util.find_spec("google.protobuf"),
     "Install scip-typescript, pnpm and the scip extra",
 )
+@unittest.skipUnless(
+    indexers.locate(indexers.INDEXERS["scip-typescript"])
+    and importlib.util.find_spec("google.protobuf"),
+    "Install scip-typescript and the scip extra",
+)
+class EmptyProjectTest(unittest.TestCase):
+    def test_a_project_without_files_is_skipped_not_failed(self):
+        # Its source folder links to one that is missing: the compiler
+        # reads no file of it, and the other projects still index.
+        with tempfile.TemporaryDirectory() as scratch:
+            root, out = Path(scratch) / "work", Path(scratch) / "out"
+            write(
+                root,
+                {
+                    "tsconfig.json": json.dumps({"include": ["src"]}),
+                    "src/a.ts": "export const a = 1;\n",
+                    "apps/ws/tsconfig.json": json.dumps({"include": ["src"]}),
+                },
+            )
+            (root / "apps/ws/src").symlink_to("../../missing")
+            out.mkdir()
+            report = indexers.index_workspace(root, out, languages=("typescript",))
+            runs = {run.get("module"): run for run in report["runs"]}
+            self.assertEqual(runs["apps/ws"]["status"], "unavailable")
+            self.assertEqual(runs["apps/ws"]["reason"], "no_files_in_project")
+            self.assertEqual(report["coverage"]["src/a.ts"]["status"], "covered")
+            self.assertEqual(indexers.failed_files(report), {})
+
+
 class PnpmVersionTest(unittest.TestCase):
     def test_a_pnpm_workspace_pinning_another_pnpm_still_indexes(self):
         # hono pins packageManager pnpm@12.6.0: pnpm 10 switched to that

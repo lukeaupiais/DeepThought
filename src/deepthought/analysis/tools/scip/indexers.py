@@ -41,6 +41,7 @@ from deepthought.analysis.adapters.languages.go.callgraph import (
 )
 from deepthought.analysis.adapters.languages.typescript.dependencies import (
     pnpm_workspace,
+    workspace_patterns,
 )
 from deepthought.core.models import Diagnostic, is_relative_file
 
@@ -876,7 +877,7 @@ def _yarn_workspaces(root):
     projects"), as an npm workspace root often is. Those are indexed one
     tsconfig project at a time instead."""
     package = _json(Path(root) / "package.json")
-    return "workspaces" in package and package.get("private") is True
+    return bool(workspace_patterns(package)) and package.get("private") is True
 
 
 def typescript_projects(workspace):
@@ -1566,6 +1567,19 @@ def run_indexer(
                 run.dependencies["inferred_import_aliases"] = aliases
         if whole:
             _forget_heap_exhausted(spec, root)
+        if (
+            result.returncode
+            and spec.name == "scip-typescript"
+            and NO_FILES_INDEXED in result.stdout + result.stderr
+        ):
+            # The projects hold no file the compiler reads (a source folder
+            # linked to one that is missing, a configuration that includes
+            # nothing): nothing to index, which is no failure of the
+            # indexer. Their files are left to the parser.
+            run.status, run.reason = "unavailable", "no_files_in_project"
+            run.detail = log
+            run.wall_seconds = time.monotonic() - started
+            return run
         if result.returncode or not temporary.is_file():
             run.reason, run.detail = "indexer_failed", log
             run.heap_exhausted = spec.name in NODE_INDEXERS and (
@@ -2289,6 +2303,8 @@ def _keep(slot, output, receipt_path, dependencies=None, complete_only=True):
 # 4-8 GB, whatever the machine has) unless NODE_OPTIONS sets one.
 NODE_INDEXERS = frozenset({"scip-typescript", "scip-python"})
 HEAP_EXHAUSTED = "JavaScript heap out of memory"
+# What scip-typescript prints when its projects gave it no file to index.
+NO_FILES_INDEXED = "error: no files got indexed"
 # The share of the memory free that a Node indexer run alone may use as its
 # heap; the rest is for what Node holds outside it and for this process.
 INDEXER_HEAP_SHARE = 0.75

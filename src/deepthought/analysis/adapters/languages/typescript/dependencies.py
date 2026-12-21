@@ -375,12 +375,27 @@ def install_directories(root):
         package = _package(directory) if "package.json" in filenames else None
         workspace = (
             "pnpm-workspace.yaml" in filenames and pnpm_workspace(directory)
-        ) or bool(package and package.get("workspaces"))
+        ) or bool(workspace_patterns(package))
         if locked or workspace or _declares(package):
             found.append(relative)
         if locked or workspace:
             covering.append((relative, workspace))
     return found
+
+
+def workspace_patterns(package):
+    """The member packages a package.json's ``workspaces`` names: a list of
+    patterns, or an object's ``packages`` list (Yarn's form, beside
+    ``nohoist``). An object without ``packages`` (``nohoist`` alone) names
+    none, and its folder is no workspace root."""
+    if not isinstance(package, dict):
+        return []
+    listed = package.get("workspaces")
+    if isinstance(listed, dict):
+        listed = listed.get("packages")
+    if not isinstance(listed, list):
+        return []
+    return [p for p in listed if isinstance(p, str) and p]
 
 
 def pnpm_workspace(directory):
