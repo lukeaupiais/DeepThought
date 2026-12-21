@@ -773,13 +773,19 @@ class Folder:
                 plain = kind == "short_var_declaration" or (
                     operator is not None and text(operator, content) == "="
                 )
+                paired = plain and len(right) == len(left)
                 return [
-                    (
-                        text(n, content),
-                        right[i] if plain and len(right) == len(left) else None,
-                    )
+                    (text(n, content), right[i] if paired else None)
                     for i, n in enumerate(left)
                     if n.type == "identifier"
+                    # ``t := t`` (a loop variable copied for a closure, as
+                    # before Go 1.22) holds the value of the name it copies:
+                    # no binding of its own.
+                    and not (
+                        paired
+                        and right[i].type == "identifier"
+                        and text(right[i], content) == text(n, content)
+                    )
                 ]
             if kind in ("parameter_list", "range_clause"):
                 target = node.child_by_field_name("left") or node

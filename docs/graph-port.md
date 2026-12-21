@@ -3440,7 +3440,9 @@ callback given to a JavaScript array iteration method (`forEach`, `map`,
 `flatMap`, `filter`, `find`, `findIndex`, `some`, `every`), so
 `topics.map((topic) => consumer.subscribe({ topic }))` in a helper whose
 callers pass the list subscribes to each topic. A string iterates over its
-characters, so only a list gives items.
+characters, so only a list gives items. A Go copy of a name into itself
+(`t := t`, giving each closure its own loop variable before Go 1.22) holds
+the value of the name it copies, so a site after it still takes each item.
 
 A file runs where the units building its nearest directory run it. Where
 some of those containers run a language's test runner (`go test`,
