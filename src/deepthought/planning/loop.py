@@ -1349,6 +1349,33 @@ async def _lost_checks_of(plan, session):
     return rows
 
 
+# The records a check reads members of, or takes, and the entry points
+# whose code returns one: where the value the check guarded goes back out.
+_HANDED_BACK = (
+    "UNWIND $ids AS cid MATCH (c) WHERE elementId(c) = cid "
+    "OPTIONAL MATCH (c)-[:READS_FIELD]->()<-[:CONTAINS]-(t1) "
+    "OPTIONAL MATCH (c)-[s:SIGNATURE_USES]->(t2) WHERE 'takes' IN s.roles "
+    "WITH collect(DISTINCT t1) + collect(DISTINCT t2) AS ts UNWIND ts AS t "
+    "WITH DISTINCT t WHERE t:Struct OR t:Class OR t:Interface OR t:TypeAlias "
+    "MATCH (h)-[:CALLS*0..2]->()-[r:SIGNATURE_USES]->(t) WHERE 'returns' IN r.roles "
+    "MATCH (h)-[:HANDLES|CONSUMES]->(k:Contract) "
+    "RETURN t.name AS type, collect(DISTINCT k.name) AS routes"
+)
+
+
+async def _handed_back(plan, ids):
+    """``(type, [routes])`` pairs: records holding what the checks ``ids``
+    read, and the entry points whose code returns them."""
+    try:
+        rows = await _read(plan["service"], _HANDED_BACK, ids=sorted(ids))
+    except Exception:  # noqa: BLE001 - a fact, never a failure
+        return []
+    return sorted(
+        ((r["type"], sorted(r["routes"])) for r in rows if r["routes"]),
+        key=lambda x: -len(x[1]),
+    )
+
+
 async def _removed_refusals(plan, session, changes, guards):
     """Where outside input reaches a refusal that goes with what a step
     removes. A check among the users a removing step forces (``site
@@ -1364,11 +1391,14 @@ async def _removed_refusals(plan, session, changes, guards):
         if not removed:
             continue
         forced = state.get("forced") or {}
-        ids = sorted(n for n, site in forced.items() if site.get("checks"))
+        ids = sorted(
+            n for n, site in forced.items() if site.get("checks") or site.get("loses")
+        )
         if not ids:
             continue
         # entry id -> (entry row, [(check, refusals it loses)])
         reached = OrderedDict()
+        losing = []
         for fact in await _seam_facts(plan, ids):
             if fact.get("kind") not in st.FUNCTION_KINDS:
                 continue
@@ -1378,6 +1408,7 @@ async def _removed_refusals(plan, session, changes, guards):
             dropped = [t for t in conditions if _operands(t) & removed]
             if not dropped:
                 continue
+            losing.append(fact["id"])
             traced, _, _ = await _check_origins(
                 plan,
                 [fact["id"]],
@@ -1401,6 +1432,14 @@ async def _removed_refusals(plan, session, changes, guards):
             for e in await _read(plan["service"], _ENTRY_EFFECTS, ids=sorted(reached))
         }
         takes = ", ".join(sorted(removed))
+        # Where what the checks guarded still goes: the records holding it,
+        # handed back by entry points, with nothing refusing it on the way.
+        back = ""
+        for kind, routes in (await _handed_back(plan, losing))[:2]:
+            back += (
+                f"; {kind}, which holds what was checked, is returned by code "
+                f"{len(routes)} entry point(s) reach ({rounds.fold(routes)})"
+            )
         every = list(dict.fromkeys(n for _, held in reached.values() for n, _ in held))
         flag = "unchecked" if len(reached) <= PEERS_ASKED else None
         for ident, (r, held) in reached.items():
@@ -1421,9 +1460,9 @@ async def _removed_refusals(plan, session, changes, guards):
             first, lost = held[0]
             said = (
                 f"takes input from {serves} and {does} after {', '.join(checks)}; "
-                f"their refusals reading {takes} go with it ({first}: "
+                f"the refusals reading {takes} go with it ({first}: "
                 f"{_quote_refusals(lost, most=1)}): after step {c['id']} nothing "
-                "on this path refuses that"
+                "on this path refuses that" + back
             )
             rows.append(
                 {

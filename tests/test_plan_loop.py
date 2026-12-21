@@ -2745,6 +2745,75 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("reading BODY_LIMIT go with it", asked)
         self.assertIn("stores it", asked)
 
+    async def test_a_lost_refusal_says_where_the_checked_record_goes_back_out(self):
+        # The check refuses on a member of a record by a constant a step
+        # removes; a route returns that record. The question says the
+        # record is returned by that route, with nothing refusing it.
+        repo, snapshot, names = await self.write(
+            {
+                "pyproject.toml": '[project]\nname = "shop"\n',
+                "db/schema.sql": "CREATE TABLE notes (id int, body text);\n",
+                "app/api.py": "import sqlite3\n"
+                "from dataclasses import dataclass\n"
+                "from fastapi import FastAPI\n"
+                "\n"
+                "app = FastAPI()\n"
+                "\n"
+                "BODY_LIMIT = 100\n"
+                "\n"
+                "@dataclass\n"
+                "class Note:\n"
+                "    body: str\n"
+                "\n"
+                "    def check(self) -> None:\n"
+                "        if len(self.body) > BODY_LIMIT:\n"
+                "            raise ValueError(self.body)\n"
+                "\n"
+                "def save(note: Note) -> None:\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                '    conn.execute("INSERT INTO notes (body) VALUES (?)", (note.body,))\n'
+                "\n"
+                "def load() -> Note:\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                '    row = conn.execute("SELECT body FROM notes").fetchone()\n'
+                "    return Note(row[0])\n"
+                "\n"
+                '@app.post("/notes")\n'
+                "def create(body: str):\n"
+                "    note = Note(body)\n"
+                "    note.check()\n"
+                "    save(note)\n"
+                "\n"
+                '@app.get("/notes")\n'
+                "def show():\n"
+                "    return load()\n",
+            },
+            contracts=True,
+            data=True,
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Notes have no length limit",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "remove", "target": names["BODY_LIMIT"]}],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        asked = "\n".join(report.get("unchecked_inputs") or ())
+        self.assertIn(" create: ", asked, report)
+        self.assertIn("Note, which holds what was checked, is returned by", asked)
+        self.assertIn("GET /notes", asked)
+
     async def test_a_wrapper_letting_a_checks_refusal_through_is_a_check(self):
         # A route runs a helper that only calls the body check: what the
         # check raises stops the helper and the route alike, so the helper
