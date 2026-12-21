@@ -280,7 +280,26 @@ function programs() {
   return made;
 }
 
+// The tables of the files read last: the readers ask for a file's table
+// at every name they report, and building one walks the whole text (a
+// megabyte-long bundle took minutes). Only a few are kept, as a table holds
+// four bytes per character.
+const offsetTables = new Map();
+const OFFSET_TABLES_KEPT = 8;
+
 function byteOffsets(text, fileName) {
+  const made = offsetTables.get(fileName);
+  if (made && made.text === text) return made.offset;
+  const offset = offsetTable(text, fileName);
+  offsetTables.delete(fileName);
+  offsetTables.set(fileName, { text, offset });
+  if (offsetTables.size > OFFSET_TABLES_KEPT) {
+    offsetTables.delete(offsetTables.keys().next().value);
+  }
+  return offset;
+}
+
+function offsetTable(text, fileName) {
   // UTF-16 position -> UTF-8 byte offset; the compiler drops a BOM.
   let bom = false;
   try {
