@@ -11810,3 +11810,32 @@ compiler facts. The service-contracts tool then reports them in a
 `typescript_facts_unread` warning and the `typescript_facts_unread_files`
 metric, and goes on with the rest. Before, the failed run stopped the
 whole tool, so no routes, requests or messages were written.
+
+### Table names after a configured prefix
+
+Some applications put a configured prefix in front of every table name. In
+code that looks like `Insert(s.tablePrefix + "blocks")` (Go query
+builders), `f"SELECT ... FROM {prefix}users"` (SQL text in any language) or
+`` knex(`${prefix}users`) ``. In migrations it is a template,
+`CREATE TABLE {{.prefix}}users`. Before, both sides were dropped: the
+migrations were not read at all, and a name holding unknown text named no
+table.
+
+- SQL files with template actions (Go text/template, Jinja `{{ }}` and
+  `{% %}`) are read as their first branch renders: each action is
+  dropped, so `{{.prefix}}users` declares `users`, and only the text
+  before a conditional's first `else` is kept.
+- A table name that is unknown text followed by a literal name is kept
+  marked (SQL text read by the token reader, Go query builder table
+  arguments, Knex table arguments written as a template). Once every
+  declared table is known, a marked name links to the table of that name
+  that the scope's schema, migrations or models declare (DECLARES or
+  MAPS_TO), with `table_prefix_unknown` on the edge. A marked name no
+  declared table matches makes no table. The metrics
+  `prefixed_tables_resolved` and `prefixed_tables_undeclared` count both.
+  Columns are not read from such statements.
+
+| App (untuned) | Before | After |
+|---|---|---|
+| focalboard server (squirrel, templated migrations) | 71 READS/WRITES, 31 tables | 194, 46 tables; 84 prefixed links, 19 to names it never declares |
+| mattermost-plugin-user-survey (squirrel, templated migrations) | 0 tables, 0 links | 2 tables, 16 links, all resolved |

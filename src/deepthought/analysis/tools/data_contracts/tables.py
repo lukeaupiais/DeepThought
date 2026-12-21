@@ -103,6 +103,11 @@ class Repository:
     column: int
 
 
+# A table name written as text the code does not fix followed by a literal
+# name (``tablePrefix + "blocks"``, ``f"{prefix}users"``).
+_PREFIXED = re.compile(r"^\x00([A-Za-z_][\w$#]*)$")
+
+
 def table_key(name):
     """The comparison form of a table name: unquoted, lower case."""
     if name[:1] in '"`[' and len(name) >= 2:
@@ -281,6 +286,40 @@ def _without_rollback(text):
     return "\n".join(lines)
 
 
+# A template action in SQL a program renders before running it: Go's
+# text/template (``{{.prefix}}``, ``{{if .postgres}}``) and Jinja's
+# ``{{ }}`` and ``{% %}``.
+_TEMPLATE_ACTION = re.compile(r"\{\{-?(.*?)-?\}\}|\{%-?(.*?)-?%\}", re.DOTALL)
+_TEMPLATE_OPEN = re.compile(r"^\s*(if|with|range|for|block|define)\b")
+_TEMPLATE_BRANCH = re.compile(r"^\s*(else|elif)\b")
+_TEMPLATE_CLOSE = re.compile(r"^\s*(end\w*)\b")
+
+
+def _without_template(text):
+    """SQL template text as its first branch renders it: every action is
+    dropped (a configured name prefix, ``{{.prefix}}users``, leaves the
+    name), and of a conditional only the text before its first ``else``
+    is kept. Line breaks in dropped text are kept, so lines still count."""
+    if "{{" not in text and "{%" not in text:
+        return text
+    out, kept, position = [], [True], 0
+    for match in _TEMPLATE_ACTION.finditer(text):
+        between = text[position : match.start()]
+        out.append(between if all(kept) else "\n" * between.count("\n"))
+        out.append("\n" * match.group(0).count("\n"))
+        position = match.end()
+        action = match.group(1) if match.group(1) is not None else match.group(2)
+        if _TEMPLATE_OPEN.match(action):
+            kept.append(True)
+        elif _TEMPLATE_BRANCH.match(action) and len(kept) > 1:
+            kept[-1] = False
+        elif _TEMPLATE_CLOSE.match(action) and len(kept) > 1:
+            kept.pop()
+    tail = text[position:]
+    out.append(tail if all(kept) else "\n" * tail.count("\n"))
+    return "".join(out)
+
+
 def _ddl_statements(content: bytes):
     """(text, statements) of a SQL file, each statement a list of sqlglot
     tokens split at semicolons, or None when the file is not UTF-8 or no
@@ -292,7 +331,9 @@ def _ddl_statements(content: bytes):
     from sqlglot.tokens import TokenType
 
     try:
-        text = _without_rollback(_without_copy_data(content.decode("utf-8")))
+        text = _without_rollback(
+            _without_template(_without_copy_data(content.decode("utf-8")))
+        )
     except UnicodeDecodeError:
         return None
     tokens = None
@@ -2028,8 +2069,15 @@ def _token_statement_tables(text, jpql=False):
             k += 2
         if k < len(tokens) and tokens[k] == "(" and not columns:
             return None, k  # A function call.
-        if any("\x00" in p for p in parts):
+        if any("\x00" in p for p in parts[:-1]) or (
+            "\x00" in parts[-1] and not _PREFIXED.match(parts[-1])
+        ):
             return None, k
+        if "\x00" in parts[-1]:
+            # A literal name after text the code does not fix (a configured
+            # table prefix): kept marked, for the tables the repository
+            # declares to resolve (data-contracts' ``prefixed_links``).
+            return "\x00" + table_key(parts[-1][1:]), k
         if jpql:
             return (parts[0] if len(parts) == 1 else None), k
         if is_catalog([table_key(p) for p in parts]):
@@ -4920,6 +4968,24 @@ def _script_string(node, content):
     )
 
 
+def _script_prefixed(node, content):
+    """``\x00name`` for a template string that is one substitution and
+    then a literal table name (```${prefix}users```): a name after a prefix
+    the code does not fix, for a declared table to resolve
+    (data-contracts' ``prefixed_links``); else None."""
+    if node is None or node.type != "template_string":
+        return None
+    parts = [c for c in node.named_children]
+    if (
+        len(parts) != 2
+        or parts[0].type != "template_substitution"
+        or parts[1].type != "string_fragment"
+    ):
+        return None
+    literal = _text(parts[1], content)
+    return "\x00" + literal if re.fullmatch(r"[A-Za-z_]\w*", literal) else None
+
+
 def _script_imports(root, content):
     """{local name: (module, imported name)} of top-level named imports."""
     found = {}
@@ -7427,7 +7493,14 @@ def _builder_writes(method, receiver):
 def _builder_table(text):
     """The table a query builder's table argument names: its first word,
     with quotes, a schema and an alias or join condition after it dropped;
-    None for a subquery or a name the code does not fix."""
+    a literal name after an unknown prefix marked (``\x00name``); None for
+    a subquery or a name the code does not fix."""
+    prefixed = re.match(r"\s*\x00([A-Za-z_]\w*)\s*$", text)
+    if prefixed:
+        # A literal name after a prefix the code does not fix
+        # (tablePrefix + "blocks"): marked, for a declared table to resolve
+        # (data-contracts' ``prefixed_links``).
+        return "\x00" + prefixed.group(1)
     match = re.match(r"\s*([\w.`\"\[\]]+)", text)
     # A name the code completes at run time ("t_" + suffix) is not fixed.
     if not match or text[match.end() : match.end() + 1] == PLACEHOLDER:
@@ -15125,8 +15198,10 @@ def extract_knex(tree, content, file, definitions, project=False, constants=None
         args = arguments.named_children if arguments is not None else []
         if not args or function is None:
             continue
-        name = _script_string(args[0], content) or _script_constant(
-            args[0], content, constants
+        name = (
+            _script_string(args[0], content)
+            or _script_constant(args[0], content, constants)
+            or _script_prefixed(args[0], content)
         )
         if not name:
             continue

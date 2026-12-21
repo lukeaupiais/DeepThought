@@ -2621,12 +2621,20 @@ class DataContractTool(AnalysisTool):
 
         definitions = {d.id: d for d in result.definitions}
         tables, nodes, relationships, symbols = {}, [], [], {}
+        prefixed_counts = Counter()
         column_nodes = {}
         # {table qualified name: its columns}, for tables whose columns
         # are all known.
         table_columns = {}
 
+        # Links to a table named after a prefix the code does not fix
+        # (``tablePrefix + "blocks"``), kept until every declared table is
+        # known (below, before the tables are merged).
+        prefixed_links = []
+
         def table(path, name):
+            if name.startswith("\x00"):
+                return ("prefixed", scope(path), name[1:])
             key = (scope(path), name)
             if key not in tables:
                 tables[key] = NodeData(
@@ -2688,6 +2696,9 @@ class DataContractTool(AnalysisTool):
         edges_linked = set()
 
         def link(kind, source, target, rule, extra, labels=("DbTable", "Contract")):
+            if isinstance(target, tuple):
+                prefixed_links.append((kind, source, target, rule, extra, labels))
+                return
             # One fact found twice (a string with several folded values, two
             # calls of a chain naming one model) is one edge.
             identity = json.dumps(
@@ -7713,6 +7724,28 @@ class DataContractTool(AnalysisTool):
                         },
                     )
         files.extend(file_nodes[f] for f in sorted(file_nodes))
+        # A name after an unknown prefix is the table of that name the
+        # repository declares (its schema, migrations or models) in the
+        # scope; with none it is left unlinked rather than made a table.
+        declaring = {
+            rel.target_match["qualified_name"]
+            for rel in relationships
+            if rel.type in ("DECLARES", "MAPS_TO")
+        }
+        for kind, source, (_, where, name), rule, extra, labels in prefixed_links:
+            key = (where, name)
+            if key in tables and tables[key].properties["qualified_name"] in declaring:
+                prefixed_counts["resolved"] += 1
+                link(
+                    kind,
+                    source,
+                    tables[key].properties["qualified_name"],
+                    rule,
+                    {**extra, "table_prefix_unknown": True},
+                    labels,
+                )
+            else:
+                prefixed_counts["undeclared"] += 1
         merged_tables, merged_unresolved = _merge_nested_tables(
             tables,
             column_nodes,
@@ -7859,6 +7892,10 @@ class DataContractTool(AnalysisTool):
                     "tables_merged_without_declaration": merged_unresolved,
                     "tables_possibly_shared": len(shared_nodes),
                     "ddl_statements": len(ddl_read),
+                    # Table names written after a configured prefix: those
+                    # a declared table resolves, and those none does.
+                    "prefixed_tables_resolved": prefixed_counts["resolved"],
+                    "prefixed_tables_undeclared": prefixed_counts["undeclared"],
                     "ddl_tables_dropped": tables_dropped,
                     "ddl_tables_renamed": tables_renamed,
                     "ddl_columns": sum(
