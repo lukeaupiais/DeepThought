@@ -14880,9 +14880,9 @@ class KnexUse:
     declares: bool
     line: int
     column: int
-    # The query written out as SQL for its columns (``_knex_statement``),
-    # or "" when its clauses do not fix them.
-    text: str = ""
+    # The statements the query runs written out as SQL for their columns
+    # (``_knex_statement``): none when its clauses do not fix them.
+    texts: tuple = ()
 
 
 # Knex clauses that name the columns a query returns, the columns it picks
@@ -14977,6 +14977,63 @@ def _knex_names(node, content, keys=False):
     return [name]
 
 
+def _knex_table_sql(text):
+    """``t`` or ``t AS a`` of a Knex table argument (``'schema.t as a'``),
+    or None when it is no plain name."""
+    match = re.fullmatch(
+        r"\s*(?:[A-Za-z_]\w*\.)?([A-Za-z_]\w*)(?:\s+as\s+([A-Za-z_]\w*))?\s*",
+        text,
+        re.IGNORECASE,
+    )
+    if match is None:
+        return None
+    return match.group(1) + (f" AS {match.group(2)}" if match.group(2) else "")
+
+
+def _knex_join(method, args, content):
+    """`` JOIN t AS a ON x = y`` of a Knex join call: its table, then two
+    columns (with an operator between them, or not), or an object of
+    columns joined to columns; None when the code does not fix them (a
+    callback, a raw expression)."""
+    table = (
+        _knex_table_sql(_script_string(_unwrap(args[0]), content) or "")
+        if args
+        else None
+    )
+    if table is None:
+        return None
+    kind = {
+        "leftJoin": "LEFT JOIN",
+        "leftOuterJoin": "LEFT JOIN",
+        "rightJoin": "RIGHT JOIN",
+        "rightOuterJoin": "RIGHT JOIN",
+        "fullOuterJoin": "FULL JOIN",
+        "crossJoin": "CROSS JOIN",
+    }.get(method, "JOIN")
+    rest = [_unwrap(a) for a in args[1:]]
+    if not rest:
+        return f" {kind} {table}" if method == "crossJoin" else None
+    pairs = []
+    if len(rest) == 1 and rest[0] is not None and rest[0].type == "object":
+        for pair in rest[0].named_children:
+            left = _script_key(pair.child_by_field_name("key"), content)
+            right = _script_string(_unwrap(pair.child_by_field_name("value")), content)
+            if pair.type != "pair" or not left or not right:
+                return None
+            pairs.append((left, right))
+    else:
+        texts = [_script_string(a, content) for a in rest]
+        if len(texts) == 3 and texts[1] is not None:
+            texts = [texts[0], texts[2]]
+        if len(texts) != 2 or None in texts:
+            return None
+        pairs.append(tuple(texts))
+    column = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?")
+    if not all(column.fullmatch(a) and column.fullmatch(b) for a, b in pairs):
+        return None
+    return f" {kind} {table} ON " + " AND ".join(f"{a} = {b}" for a, b in pairs)
+
+
 def _knex_statement(table, calls, content, writes):
     """A Knex query written out as SQL, for its columns: ``calls`` are
     (method, argument nodes) of the chain on one table. Selected columns
@@ -14984,13 +15041,21 @@ def _knex_statement(table, calls, content, writes):
     conditions name (a column and a value, or an object of columns and
     values; orderBy and groupBy too) and the columns a write sets (the
     keys of the inserted or updated objects, ``update('a', v)``,
-    ``increment('a')``). A query with a join, a raw clause or a clause
-    whose columns the code does not fix is not written: "" then."""
-    columns, conditions, sets = [], [], []
+    ``increment('a')``). A query reading through joins joins their tables
+    on the columns the join names. A raw clause, a join whose condition is a
+    callback, or a clause whose columns the code does not fix leaves the
+    query unwritten: "" then."""
+    columns, conditions, sets, joins = [], [], [], []
     deleting = False
     for method, args in calls:
-        if method in KNEX_TABLE_METHODS - {"table", "from", "into"} or "Raw" in method:
+        if "Raw" in method:
             return ""
+        if method in KNEX_TABLE_METHODS - {"table", "from", "into"}:
+            joined = _knex_join(method, args, content)
+            if joined is None:
+                return ""
+            joins.append(joined)
+            continue
         if method in ("del", "delete"):
             deleting = True
         elif method in KNEX_COLUMNS:
@@ -15035,6 +15100,8 @@ def _knex_statement(table, calls, content, writes):
         else ""
     )
     sets = list(dict.fromkeys(sets))
+    if writes and joins:
+        return ""  # A write through a join: its columns are not read.
     if writes and deleting:
         return f"DELETE FROM {table}{where}" if where else ""
     if writes and sets and any(m == "insert" or m == "upsert" for m, _ in calls):
@@ -15047,7 +15114,7 @@ def _knex_statement(table, calls, content, writes):
     if writes:
         return ""
     selected = ", ".join(dict.fromkeys(columns)) or "*"
-    return f"SELECT {selected} FROM {table}{where}"
+    return f"SELECT {selected} FROM {table}{''.join(joins)}{where}"
 
 
 def _unwrap_type(node):
@@ -15407,6 +15474,39 @@ def extract_knex(tree, content, file, definitions, project=False, constants=None
             node = _unwrap(function.child_by_field_name("object"))
         return calls[::-1]
 
+    def held_calls(top):
+        """(method, argument nodes) of the calls made, after it, on the
+        variable a query is assigned to, in the function holding it, in the
+        order they are written: each chain the variable starts."""
+        holder = top.parent
+        target = holder.child_by_field_name("name")
+        local = _text(target, content)
+        scope = holder
+        while scope.parent is not None and scope.type not in (
+            "function_declaration",
+            "function_expression",
+            "arrow_function",
+            "method_definition",
+            "program",
+        ):
+            scope = scope.parent
+        found = []
+        for use in _descendants(scope, "member_expression"):
+            obj = use.child_by_field_name("object")
+            if (
+                obj is None
+                or obj.type != "identifier"
+                or _text(obj, content) != local
+                or use.start_byte < holder.end_byte
+                or use.parent is None
+                or use.parent.type != "call_expression"
+                or use.parent.child_by_field_name("function") != use
+            ):
+                continue
+            _, outer = chain_above(use.parent)
+            found.extend(chain_calls(None, outer))
+        return found
+
     def chain_above(call):
         """The methods called on the chain above this call, and its top."""
         methods, top = [], call
@@ -15550,13 +15650,44 @@ def extract_knex(tree, content, file, definitions, project=False, constants=None
         # A joined table is read whatever the query does to its own table.
         writes = not declares and not joined and bool(methods & KNEX_WRITES)
         reads = not declares and (not writes or bool(methods & KNEX_READS))
-        text = ""
-        if not declares and not joined and held is None:
+        texts = ()
+        if not declares and not joined:
             # The query's own table: its clauses written out as SQL (a table
-            # after a prefix the code does not fix kept marked).
-            written = name.strip() if name.startswith("\x00") else table
-            if re.fullmatch(r"\x00?[A-Za-z_]\w*", written):
-                text = _knex_statement(written, chain_calls(call, top), content, writes)
+            # after a prefix the code does not fix kept marked; an alias
+            # kept for the columns that name it).
+            written = (
+                name.strip()
+                if name.startswith("\x00")
+                and re.fullmatch(r"\x00[A-Za-z_]\w*", name.strip())
+                else _knex_table_sql(name)
+            )
+            calls = chain_calls(call, top)
+            if written and held is None:
+                texts = (_knex_statement(written, calls, content, writes),)
+            elif written:
+                # A query held in a variable: the calls made on it later in
+                # the function build on it (Knex builders change in place),
+                # reading with every clause but the writes, and writing with
+                # all of them.
+                later = held_calls(top)
+                texts = (
+                    (
+                        _knex_statement(
+                            written,
+                            calls + [c for c in later if c[0] not in KNEX_WRITES],
+                            content,
+                            False,
+                        )
+                        if reads
+                        else ""
+                    ),
+                    (
+                        _knex_statement(written, calls + later, content, True)
+                        if writes
+                        else ""
+                    ),
+                )
+            texts = tuple(t for t in texts if t)
         found.append(
             KnexUse(
                 file,
@@ -15567,7 +15698,7 @@ def extract_knex(tree, content, file, definitions, project=False, constants=None
                 declares,
                 args[0].start_point.row + 1,
                 args[0].start_point.column,
-                text,
+                texts,
             )
         )
     return found

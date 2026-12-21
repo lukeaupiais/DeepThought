@@ -57,6 +57,25 @@ export const activate = (id: number) =>
   db('users').where('id', id).update({ active: true });
 export const all = () => db.from('users').where({ active: true });
 export const raw = () => db('users').whereRaw('lower(email) = ?', ['a']);
+export const withTeam = (id: number) =>
+  db('users as u')
+    .leftJoin('teams as tm', 'u.handle', 'tm.name')
+    .select('u.email', 'tm.name')
+    .where('u.id', id);
+export async function page(active?: boolean) {
+  const query = db('users').where({ email: 'x' });
+  if (active) query.andWhere('active', true);
+  const rows = await query.clone().select('handle');
+  await query.update({ active: false });
+  return rows;
+}
+"""
+
+TEAMS = """exports.up = (knex) =>
+  knex.schema.createTable('teams', (t) => {
+    t.increments();
+    t.string('name');
+  });
 """
 
 
@@ -94,6 +113,7 @@ class KnexTests(unittest.TestCase):
                 "package.json": PACKAGE,
                 "migrations/001_users.js": CREATE,
                 "migrations/002_active.js": ALTER,
+                "migrations/003_teams.js": TEAMS,
                 "src/users.ts": QUERIES,
             }
         )
@@ -103,6 +123,7 @@ class KnexTests(unittest.TestCase):
             r.target_match["qualified_name"].split("::column::")[1]
             for r in self.output.relationships
             if r.type == "HAS_COLUMN"
+            and "::users::" in r.target_match["qualified_name"]
         )
         self.assertEqual(columns, ["active", "created_at", "email", "handle", "id"])
 
@@ -124,6 +145,34 @@ class KnexTests(unittest.TestCase):
         self.assertIn(("READS_COLUMN", "all", "users::column::created_at"), found)
         # A raw clause leaves the query's columns unknown.
         self.assertFalse([f for f in found if f[1] == "raw"])
+
+    def test_a_join_reads_the_columns_of_both_tables(self):
+        found = [f for f in links(self.output, "READS_COLUMN") if f[1] == "withTeam"]
+        self.assertEqual(
+            found,
+            [
+                ("READS_COLUMN", "withTeam", "teams::column::name"),
+                ("READS_COLUMN", "withTeam", "users::column::email"),
+                ("READS_COLUMN", "withTeam", "users::column::handle"),
+                ("READS_COLUMN", "withTeam", "users::column::id"),
+            ],
+        )
+
+    def test_a_held_query_builds_on_later_calls(self):
+        found = [
+            f
+            for f in links(self.output, "READS_COLUMN", "WRITES_COLUMN")
+            if f[1] == "page"
+        ]
+        self.assertEqual(
+            found,
+            [
+                ("READS_COLUMN", "page", "users::column::active"),
+                ("READS_COLUMN", "page", "users::column::email"),
+                ("READS_COLUMN", "page", "users::column::handle"),
+                ("WRITES_COLUMN", "page", "users::column::active"),
+            ],
+        )
 
 
 class IndexClauseTests(unittest.TestCase):
