@@ -569,6 +569,7 @@ async def picture(service, repo_url, snapshot_id, subjects, lookup):
         lines += _ways_in(users, serving, lookups)
         lines += await _stored(service, repo_url, snapshot_id, ids)
         lines += await _links(service, ids)
+        lines += await _child_reads(service, ids)
         routes |= {c for u in users for c in serving.get(u["id"]) or ()}
         lines += await _unseen(service, ids, users, serving)
     # The checks on the way are said once, for the entry points above all
@@ -642,6 +643,16 @@ _LINKS = (
     "-[k:REFERENCES_TABLE]->() "
     "RETURN t.name AS table, out, into, loads, count(k) > 0 AS keys_known"
 )
+# Tables whose rows point at a subject's table (child rows keyed by a
+# parent's id), with the key columns.
+_CHILDREN = (
+    "UNWIND $ids AS i MATCH (x) WHERE elementId(x) = i "
+    "OPTIONAL MATCH (x)-[:MAPS_TO]->(m:DbTable) "
+    "WITH x, m UNWIND [t IN [x, m] WHERE t:DbTable] AS p "
+    "MATCH (c:DbTable)-[k:REFERENCES_TABLE]->(p) WHERE c <> p "
+    "RETURN DISTINCT elementId(p) AS p, p.name AS parent, elementId(c) AS c, "
+    "c.name AS child, k.columns AS cols"
+)
 _SCHEMA_FILES = (
     "MATCH (f:File {repo_url: $repo, snapshot_id: $snapshot})-[:DECLARES]->"
     "(:DbTable) RETURN DISTINCT f.path AS path"
@@ -687,6 +698,53 @@ async def _links(service, ids):
             more = f" +{len(names) - 3}" if len(names) > 3 else ""
             out.append(f"  read with it on request  {t} rows, in {', '.join(names[:3])}{more}")
     return out
+
+
+async def _child_reads(service, ids):
+    """``read without`` lines: entry points that read rows pointing at a
+    subject's table (child rows, found by the parent's id) and never read
+    the parent table itself on the way. A rule on the parent row does not
+    run there unless something else carries it."""
+    kids = await _read(service, _CHILDREN, ids=sorted(ids))
+    if not kids:
+        return []
+
+    async def routes(table_ids, rels):
+        users = [
+            u
+            for u in await _read(service, _USERS, ids=table_ids, kinds=FUNCTION_KINDS)
+            if u["rel"].startswith(rels) and not br._is_test(u["file"])
+        ]
+        found = await entries(service, [u["id"] for u in users])
+        return set().union(*found.values()) if found else set()
+
+    out = []
+    for parent in sorted({k["p"] for k in kids}):
+        mine = [k for k in kids if k["p"] == parent]
+        past = await routes([parent], ("READS", "WRITES"))
+        bare = []
+        for k in sorted(mine, key=lambda k: k["child"]):
+            alone = sorted(await routes([k["c"]], ("READS",)) - past)
+            if alone:
+                bare.append((k, alone))
+        if not bare:
+            continue
+        out.append(
+            f"  child rows read without {mine[0]['parent']}  "
+            "(entry points reading rows that point at it, never reading it)"
+        )
+        bare.sort(key=lambda kr: (-len(kr[1]), kr[0]["child"]))
+        for k, alone in bare[:_CHILDREN_SHOWN]:
+            cols = ", ".join(sorted(c for c in k["cols"] or () if c))
+            key = f" by {cols}" if cols else ""
+            out.append(f"    {k['child']}{key}: {len(alone)}  {fold(alone)}")
+        if len(bare) > _CHILDREN_SHOWN:
+            rest = sorted(k["child"] for k, _ in bare[_CHILDREN_SHOWN:])
+            out.append(f"    +{len(rest)} more tables: {', '.join(rest[:6])}")
+    return out
+
+
+_CHILDREN_SHOWN = 4
 
 
 async def _stored(service, repo_url, snapshot_id, ids):

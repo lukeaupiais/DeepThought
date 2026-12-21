@@ -2033,6 +2033,65 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("sweep", same)
             self.assertNotIn("use_1", same)
 
+    async def test_the_opening_names_entry_points_reading_child_rows_alone(self):
+        # Notes point at an account by a foreign key. One route reads notes
+        # by the key alone; another loads the account first. The opening on
+        # accounts names only the first: a rule on an account never runs
+        # there unless something carries it.
+        repo, snapshot, _ = await self.write(
+            {
+                "pyproject.toml": '[project]\nname = "shop"\n',
+                "db/schema.sql": "CREATE TABLE accounts (id int PRIMARY KEY, "
+                "name text);\n"
+                "CREATE TABLE notes (id int PRIMARY KEY, body text, "
+                "account_id int REFERENCES accounts(id));\n",
+                "app/api.py": "import sqlite3\n"
+                "from fastapi import FastAPI\n"
+                "\n"
+                "app = FastAPI()\n"
+                "\n"
+                "def load(conn, key):\n"
+                "    return conn.execute(\n"
+                '        "SELECT id, name FROM accounts WHERE id = ?", (key,)\n'
+                "    ).fetchone()\n"
+                "\n"
+                '@app.get("/notes")\n'
+                "def notes(key: int):\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                "    return conn.execute(\n"
+                '        "SELECT body FROM notes WHERE account_id = ?", (key,)\n'
+                "    ).fetchall()\n"
+                "\n"
+                '@app.get("/page")\n'
+                "def page(key: int):\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                "    account = load(conn, key)\n"
+                "    rows = conn.execute(\n"
+                '        "SELECT body FROM notes WHERE account_id = ?", (key,)\n'
+                "    ).fetchall()\n"
+                "    return {'account': account, 'notes': rows}\n",
+            },
+            contracts=True,
+            data=True,
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Accounts can be closed; nobody may see a closed account",
+            repo_url=repo,
+            snapshot_id=snapshot,
+            about=["accounts"],
+        )
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            opened["plan"],
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        picture = "\n".join(opened["picture"])
+        self.assertIn("child rows read without accounts", picture, picture)
+        line = picture.split("child rows read without accounts")[1]
+        self.assertIn("notes by account_id: 1  GET /notes", line, picture)
+        self.assertNotIn("/page", line, picture)
+
     async def test_a_check_added_on_rows_asks_about_reads_of_rows_pointing_at_them(
         self,
     ):

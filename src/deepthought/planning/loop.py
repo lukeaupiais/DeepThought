@@ -9627,6 +9627,13 @@ async def check_plan_soon(service, plan, *args, **kwargs):
         return _with_landed(queue, reply)
 
 
+# What an answer covers, said once in the opening and in the report: a
+# place nothing here names has not been looked at, so it stays open.
+_COVERS = (
+    "COVERS  only code the graph links to the subjects and steps named here. "
+    "A place you find yourself that no line here names has not been looked "
+    "at: it is open, not covered."
+)
 _FIRST_STEP = (
     "NEXT  Take the first step where the change is thought about "
     "(data, a type, a function, a contract): editPlan(plan, op=..., "
@@ -9647,6 +9654,7 @@ async def round_text(service, plan_id, reply, whole=False):
         lines += rounds.refusals(reply)
         lines += [
             "",
+            _COVERS,
             _FIRST_STEP
             if not _steps(record)
             else "NEXT  the plan is unchanged: add a step, or decide what "
@@ -9829,6 +9837,7 @@ async def report_text(service, plan_id, *, everything=False):
             lines.append(f"  +{len(said) - most} more")
     lines += [
         "",
+        _COVERS,
         (
             f'FINAL ANSWER  checkPlan(plan="{plan_id}", report=true, '
             'parts=["final_answer"]) writes it from the plan'
