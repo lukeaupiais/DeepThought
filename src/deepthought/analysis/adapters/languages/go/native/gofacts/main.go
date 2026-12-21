@@ -2711,6 +2711,76 @@ func main() {
 		}
 	}
 	templateReads(units, root, emit, where, named)
+	dependencyProtoFiles(own, root, module, isReplaced, fset, source, emit)
+}
+
+// dependencyProtoFiles emits a "protodependency" fact for each
+// protoimpl.TypeBuilder in the protoc-gen-go output (.pb.go files) of a
+// package the module imports from another module: the serialized
+// FileDescriptorProto it embeds, under the package's import path. Services
+// whose .proto files live in a shared module the repository only depends on
+// (a published API module, a generated SDK) are declared there.
+func dependencyProtoFiles(own []*types.Package, root, module string, isReplaced func(string) bool, fset *token.FileSet, source types.Importer, emit func(fact)) {
+	seen := map[string]bool{}
+	var paths []string
+	for _, pkg := range own {
+		for _, imported := range pkg.Imports() {
+			path := imported.Path()
+			if seen[path] || (module != "" && (path == module || strings.HasPrefix(path, module+"/")) && !isReplaced(path)) {
+				continue
+			}
+			seen[path] = true
+			paths = append(paths, path)
+		}
+	}
+	sort.Strings(paths)
+	for _, path := range paths {
+		found, err := build.Default.Import(path, root, 0)
+		if err != nil || found.Goroot {
+			continue
+		}
+		generated := false
+		for _, name := range found.GoFiles {
+			if strings.HasSuffix(name, ".pb.go") {
+				generated = true
+				break
+			}
+		}
+		if !generated {
+			continue
+		}
+		var files []*ast.File
+		for _, name := range found.GoFiles {
+			file, err := parser.ParseFile(fset, filepath.Join(found.Dir, name), nil, parser.SkipObjectResolution)
+			if err == nil {
+				files = append(files, file)
+			}
+		}
+		info := &types.Info{
+			Types: map[ast.Expr]types.TypeAndValue{},
+			Defs:  map[*ast.Ident]types.Object{},
+			Uses:  map[*ast.Ident]types.Object{},
+		}
+		conf := types.Config{FakeImportC: true, Importer: source, Error: func(error) {}}
+		conf.Check(path, fset, files, info)
+		for _, file := range files {
+			name := filepath.Base(fset.Position(file.Pos()).Filename)
+			if !strings.HasSuffix(name, ".pb.go") {
+				continue
+			}
+			at := path + "/" + name
+			where := func(pos token.Pos) (string, int, int) {
+				p := fset.PositionFor(pos, false)
+				return at, p.Line, p.Column
+			}
+			protoFiles(file, info, func(f fact) {
+				f.Kind = "protodependency"
+				f.Package = path
+				f.Types = nil
+				emit(f)
+			}, where, func(types.Type) *namedType { return nil })
+		}
+	}
 }
 
 // builderTableMethods are the query builder methods and package functions
