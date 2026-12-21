@@ -3339,6 +3339,8 @@ class BuilderColumn:
     column: int
     variable_line: int
     variable_column: int
+    # As SaAccess.held: the table a self attribute of the class holds.
+    held: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -3374,6 +3376,9 @@ class SaAccess:
     # The name is a member of an imported module (``db.users``): it counts
     # only as a table variable, never as a mapped class.
     member: bool = False
+    # A table the same class assigns to the self attribute written
+    # (``self.t = Table("t", ...)``): (table name, builder), else ().
+    held: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -4022,15 +4027,124 @@ def extract_sqlalchemy(tree, content, file, definitions):
     # Names written as a member of an imported module (``db.users``).
     module_members = set()
 
+    def table_call(node):
+        """(name, builder) of a table object a call makes with a literal
+        name (SQLAlchemy's Table or table, PyPika's Table), or None."""
+        if node is None or node.type != "call":
+            return None
+        function = node.child_by_field_name("function")
+        arguments = node.child_by_field_name("arguments")
+        if function is None or arguments is None:
+            return None
+        builder = (
+            "sqlalchemy"
+            if sqlalchemy_name(function) in ("Table", "table")
+            else (
+                "pypika"
+                if with_pypika and library_name(function, _from_pypika) == "Table"
+                else None
+            )
+        )
+        first = next(
+            (
+                c
+                for c in arguments.named_children
+                if c.type not in ("keyword_argument", "comment")
+            ),
+            None,
+        )
+        name = _string(first, content) if first is not None else None
+        return (name.lower(), builder) if builder and name else None
+
+    def owning_class(node):
+        while node is not None and node.type != "class_definition":
+            node = node.parent
+        return node
+
+    def self_attribute(node):
+        """The attribute name of ``self.name``, else None."""
+        if node is None or node.type != "attribute":
+            return None
+        held = node.child_by_field_name("object")
+        if held is None or held.type != "identifier" or _text(held, content) != "self":
+            return None
+        return _text(node.child_by_field_name("attribute"), content)
+
+    # Tables a class assigns to its self attributes, by (class start byte,
+    # attribute); an attribute assigned two different tables holds neither.
+    self_tables = defaultdict(set)
+    pending = [root] if b"self." in content else []
+    while pending:
+        node = pending.pop()
+        pending.extend(node.named_children)
+        if node.type != "assignment":
+            continue
+        attribute = self_attribute(node.child_by_field_name("left"))
+        made = table_call(node.child_by_field_name("right")) if attribute else None
+        owner = owning_class(node) if made else None
+        if owner is not None:
+            self_tables[(owner.start_byte, attribute)].add(made)
+
+    def self_held(node):
+        """(table name, builder) the self attribute ``node`` names holds."""
+        attribute = self_attribute(node)
+        owner = owning_class(node) if attribute else None
+        found = self_tables.get((owner.start_byte, attribute)) if owner else None
+        return next(iter(found)) if found and len(found) == 1 else ()
+
+    def enclosing_function(node):
+        while node is not None and node.type != "function_definition":
+            node = node.parent
+        return node
+
+    # Local names a function binds to such an attribute (``t = self.t``),
+    # by (function start byte, name).
+    local_tables = defaultdict(set)
+    pending = [root] if self_tables else []
+    while pending:
+        node = pending.pop()
+        pending.extend(node.named_children)
+        if node.type != "assignment":
+            continue
+        left = node.child_by_field_name("left")
+        held = self_held(node.child_by_field_name("right"))
+        function = enclosing_function(node) if held else None
+        if function is not None and left is not None and left.type == "identifier":
+            local_tables[(function.start_byte, _text(left, content))].add(held)
+
+    def held_of(name):
+        """(table name, builder) a name node holds through its class: the
+        attribute of ``self.t``, or a local name bound to one."""
+        parent = name.parent
+        if (
+            parent is not None
+            and parent.type == "attribute"
+            and parent.child_by_field_name("attribute") == name
+        ):
+            return self_held(parent)
+        if name.type != "identifier" or not local_tables:
+            return ()
+        function = enclosing_function(name)
+        found = (
+            local_tables.get((function.start_byte, _text(name, content)))
+            if function is not None
+            else None
+        )
+        return next(iter(found)) if found and len(found) == 1 else ()
+
     def held_table(node):
-        """The name node of a variable that may hold a table: a name, or a
-        member of an imported module (``db.users``: ``users``)."""
+        """The name node of a variable that may hold a table: a name, a
+        member of an imported module (``db.users``: ``users``), or a self
+        attribute its class assigns a table to (``self.users``: ``users``,
+        with the table in ``self_held``)."""
         if node is None:
             return None
         if node.type == "identifier":
             return None if _text(node, content) in ("self", "cls") else node
         if node.type != "attribute":
             return None
+        if self_held(node):
+            return node.child_by_field_name("attribute")
         module = node.child_by_field_name("object")
         name = node.child_by_field_name("attribute")
         if (
@@ -4056,6 +4170,7 @@ def extract_sqlalchemy(tree, content, file, definitions):
                 name_node.start_point.column,
                 variable.start_point.row + 1,
                 variable.start_point.column,
+                held_of(variable),
             )
         )
 
@@ -4254,6 +4369,7 @@ def extract_sqlalchemy(tree, content, file, definitions):
                 and model.parent is not None
                 and model.parent.type == "attribute"
                 and model.parent.child_by_field_name("attribute") == model,
+                held_of(model),
             )
         )
 
@@ -4461,7 +4577,7 @@ def extract_sqlalchemy(tree, content, file, definitions):
                 )
     bound = set(imports) | {t.variable for t in tables if t.variable} | module_members
     accesses = [replace(a, bound=a.model in bound) for a in accesses]
-    columns_named = [c for c in columns_named if c.variable in bound]
+    columns_named = [c for c in columns_named if c.held or c.variable in bound]
     return mappings, tables, accesses, classes, columns_named
 
 

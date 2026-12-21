@@ -43,6 +43,23 @@ def unknown():
     return select(db.notes.c.missing)
 """
 
+SELF_HELD = """from sqlalchemy import Column, MetaData, String, Table, select
+
+
+class Store:
+    def __init__(self, meta: MetaData):
+        self.tokens = Table(
+            "tokens", meta, Column("key", String), Column("owner", String)
+        )
+
+    def add_token(self, key):
+        return self.tokens.insert().values(key=key)
+
+    def owners(self):
+        t = self.tokens
+        return select(t.c.owner).where(t.c.key == "x")
+"""
+
 SCHEMA = """CREATE TABLE merch (id INTEGER PRIMARY KEY, title TEXT, price INTEGER);
 CREATE TABLE orders (id INTEGER PRIMARY KEY, merch_id INTEGER, user_id INTEGER);
 """
@@ -112,6 +129,7 @@ class PythonQueryBuilderTests(unittest.TestCase):
                 "app/crud.py": CORE_QUERIES,
                 "schema.sql": SCHEMA,
                 "shop/queries.py": PYPIKA_QUERIES,
+                "app/store.py": SELF_HELD,
             }
         )
 
@@ -170,6 +188,25 @@ class PythonQueryBuilderTests(unittest.TestCase):
                 ("WRITES_COLUMN", "order", "orders::column::merch_id"),
                 ("WRITES_COLUMN", "order", "orders::column::user_id"),
                 ("WRITES_COLUMN", "rename", "merch::column::title"),
+            ],
+        )
+
+    def test_tables_held_on_self(self):
+        found = [
+            link
+            for link in links(
+                self.output, "READS", "WRITES", "READS_COLUMN", "WRITES_COLUMN"
+            )
+            if link[1] in ("Store.add_token", "Store.owners")
+        ]
+        self.assertEqual(
+            found,
+            [
+                ("READS", "Store.owners", "tokens"),
+                ("READS_COLUMN", "Store.owners", "tokens::column::key"),
+                ("READS_COLUMN", "Store.owners", "tokens::column::owner"),
+                ("WRITES", "Store.add_token", "tokens"),
+                ("WRITES_COLUMN", "Store.add_token", "tokens::column::key"),
             ],
         )
 
