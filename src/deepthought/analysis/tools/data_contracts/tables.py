@@ -14992,7 +14992,9 @@ KNEX_MAPPER_OPTIONS = (
 def objection_snake_case(text, options=()):
     """objection 3's snakeCase (lib/utils/identifierMapping.js), which
     knexSnakeCaseMappers applies to each identifier; ``options`` holds the
-    names of the options set true."""
+    names of the options set true. Kysely's CamelCasePlugin uses a copy of
+    it (createSnakeCaseMapper, kysely 0.29) that differs only before
+    digits: ``noDoubleUnderscoresBeforeDigits``."""
     if not text:
         return text
     upper, lower = text.upper(), text.lower()
@@ -15007,6 +15009,10 @@ def objection_snake_case(text, options=()):
             and char.isdigit()
             and not prev.isdigit()
         ):
+            # Kysely's copy of the function never doubles an underscore
+            # before a digit (``noDoubleUnderscoresBeforeDigits``).
+            if "noDoubleUnderscoresBeforeDigits" in options and prev == "_":
+                insert = False
             out += "_" + char if insert else char
             continue
         if char == upper[i] and upper[i] != lower[i]:
@@ -15075,6 +15081,61 @@ def knex_identifier_mapper(tree, content):
                     options.add(key)
         if found is not None and found != frozenset(options):
             return None  # Two configurations: which one runs is not fixed.
+        found = frozenset(options)
+    return found
+
+
+# Kysely's CamelCasePlugin and the options its constructor takes.
+KYSELY_MAPPER_OPTIONS = (
+    "upperCase",
+    "underscoreBeforeDigits",
+    "underscoreBetweenUppercaseLetters",
+)
+
+
+def kysely_identifier_mapper(tree, content):
+    """The snake_case options (a frozenset, as objection_snake_case takes
+    them) of the CamelCasePlugin a file constructs, imported from kysely,
+    or None when it makes none or passes options the code does not fix."""
+    if b"CamelCasePlugin" not in content:
+        return None
+    bindings = script_bindings(tree.root_node, content)
+    local = {
+        name
+        for name, (module, imported) in bindings.items()
+        if module == KYSELY_MODULE and imported == "CamelCasePlugin"
+    }
+    found = None
+    for node in _descendants(tree.root_node, "new_expression"):
+        constructor = node.child_by_field_name("constructor")
+        if constructor is None or _text(constructor, content) not in local:
+            continue
+        arguments = node.child_by_field_name("arguments")
+        args = [
+            c
+            for c in (arguments.named_children if arguments is not None else [])
+            if c.type != "comment"
+        ]
+        options = {"noDoubleUnderscoresBeforeDigits"}
+        if args:
+            if args[0].type != "object":
+                return None
+            for pair in args[0].named_children:
+                key = _script_key(pair.child_by_field_name("key"), content)
+                value = pair.child_by_field_name("value")
+                if pair.type == "pair" and key == "maintainNestedObjectKeys":
+                    continue  # Result objects only.
+                if (
+                    pair.type != "pair"
+                    or key not in KYSELY_MAPPER_OPTIONS
+                    or value is None
+                    or value.type not in ("true", "false")
+                ):
+                    return None
+                if value.type == "true":
+                    options.add(key)
+        if found is not None and found != frozenset(options):
+            return None
         found = frozenset(options)
     return found
 
@@ -16079,7 +16140,7 @@ def extract_knex_schema(tree, content, file, constants=None, mapper=None):
     return statements
 
 
-def knex_schema_ddl(file, statements):
+def knex_schema_ddl(file, statements, reader="knex-schema"):
     """(tables, changes) of a Knex migration file's schema statements
     (``extract_knex_schema``), read as a SQL file's and placed where the
     code writes them, for ``replay_tables``."""
@@ -16091,7 +16152,7 @@ def knex_schema_ddl(file, statements):
                 replace(
                     table,
                     line=line,
-                    reader="knex-schema",
+                    reader=reader,
                     columns=tuple(
                         (name, file, column_lines[at - 2])
                         for name, _, at in table.columns
@@ -16764,6 +16825,88 @@ class KyselyCall:
     tables: tuple[str, ...]
     line: int  # where the method's name is written (byte column)
     column: int
+    # The statement a query's own table method starts, written out as SQL
+    # for its columns (``_kysely_statement``); "" when its clauses do not
+    # fix them.
+    text: str = ""
+
+
+# Kysely clauses, as the Knex clauses _knex_statement reads that take the
+# same arguments: (Kysely method, Knex method).
+KYSELY_CLAUSES = {
+    "select": "select",
+    "where": "where",
+    "whereRef": "where",
+    "having": "having",
+    "orderBy": "orderBy",
+    "groupBy": "groupBy",
+    "values": "insert",
+    "set": "update",
+    "returning": "returning",
+    "innerJoin": "innerJoin",
+    "leftJoin": "leftJoin",
+    "rightJoin": "rightJoin",
+    "fullJoin": "fullOuterJoin",
+}
+# Statement methods of the query creator: the table each starts, its kind.
+KYSELY_STATEMENTS = {
+    "selectFrom": None,
+    "insertInto": "insert",
+    "replaceInto": "insert",
+    "updateTable": "update",
+    "deleteFrom": "del",
+}
+
+
+def _kysely_statement(node, method, content, mapper=None):
+    """The statement a Kysely query chain builds, from the call of its
+    statement method (``selectFrom('t')``, ``insertInto``, ``updateTable``,
+    ``deleteFrom``) up the chain written on it, as SQL for its columns:
+    its clauses read as the Knex clauses that take the same arguments
+    (``KYSELY_CLAUSES``). A clause given a callback or an expression the
+    code does not fix (a sub-query, ``eb``) leaves it unwritten ("")."""
+    arguments = node.child_by_field_name("arguments")
+    first = next((c for c in arguments.named_children if c.type != "comment"), None)
+    table = _knex_table_sql(_script_string(first, content) or "")
+    if table is None:
+        return ""
+    calls, top = [], node
+    while True:
+        parent = top.parent
+        while parent is not None and parent.type in (
+            "await_expression",
+            "parenthesized_expression",
+            "non_null_expression",
+        ):
+            top, parent = parent, parent.parent
+        if (
+            parent is None
+            or parent.type != "member_expression"
+            or parent.parent is None
+            or parent.parent.type != "call_expression"
+            or parent.parent.child_by_field_name("function") != parent
+        ):
+            break
+        name = _text(parent.child_by_field_name("property"), content)
+        args_node = parent.parent.child_by_field_name("arguments")
+        args = [
+            c
+            for c in (args_node.named_children if args_node is not None else [])
+            if c.type != "comment"
+        ]
+        if name in KYSELY_CLAUSES:
+            calls.append((KYSELY_CLAUSES[name], args))
+        elif name in KYSELY_STATEMENTS or name.startswith(("with", "union")):
+            return ""
+        top = parent.parent
+    kind = KYSELY_STATEMENTS[method]
+    if kind == "del":
+        calls.append(("del", []))
+    if kind == "update" and not any(m == "update" for m, _ in calls):
+        return ""
+    if kind == "insert" and not any(m == "insert" for m, _ in calls):
+        return ""
+    return _knex_statement(table, calls, content, kind is not None, mapper)
 
 
 def _kysely_names(argument, content):
@@ -16784,7 +16927,7 @@ def _kysely_names(argument, content):
     return tuple(names) or None
 
 
-def extract_kysely(tree, content, file, definitions):
+def extract_kysely(tree, content, file, definitions, mapper=None):
     """Calls ``x.m('t', ...)`` of a method Kysely names tables with
     (``KYSELY_METHODS``) whose first argument is a string literal (alias
     dropped) or an array of them. A table read (``selectFrom``, joins)
@@ -16867,9 +17010,14 @@ def extract_kysely(tree, content, file, definitions):
                     file,
                     _innermost(definitions, file, node),
                     method,
-                    tables,
+                    tuple(_knex_mapped(t, mapper) for t in tables),
                     name.start_point.row + 1,
                     name.start_point.column,
+                    (
+                        _kysely_statement(node, method, content, mapper)
+                        if method in KYSELY_STATEMENTS
+                        else ""
+                    ),
                 ),
             )
         )
@@ -16891,6 +17039,138 @@ def extract_kysely(tree, content, file, definitions):
             found.append(replace(call, tables=tables))
     return found
 
+
+def extract_kysely_schema(tree, content, file, mapper=None):
+    """[(line, SQL text, column lines)] of the Kysely schema builder chains
+    of a migration file, as extract_knex_schema gives them: ``x.schema
+    .createTable('t').addColumn('c', ...)``, ``alterTable('t')`` with
+    ``addColumn``, ``dropColumn``, ``renameColumn`` and ``renameTo``, and
+    ``dropTable('t')``; a chain inside the migration's ``down`` is left
+    out, and so is a table name that is not a string literal. Names are
+    written as the configured CamelCasePlugin (``mapper``) writes them."""
+    if b"schema" not in content or not imports_kysely(content):
+        return []
+
+    def in_down(node):
+        while node is not None:
+            name = None
+            if node.type in ("function_declaration", "method_definition", "pair"):
+                name = node.child_by_field_name("name") or node.child_by_field_name(
+                    "key"
+                )
+            elif node.type == "variable_declarator":
+                name = node.child_by_field_name("name")
+            if name is not None and _text(name, content).strip("'\"") == "down":
+                return True
+            node = node.parent
+        return False
+
+    def string(node):
+        text = _script_string(_unwrap(node), content) if node is not None else None
+        if text is None or not re.fullmatch(r"[A-Za-z_][\w.]*", text.strip()):
+            return None
+        return _knex_mapped(text.strip().rsplit(".", 1)[-1], mapper)
+
+    def arguments_of(call):
+        node = call.child_by_field_name("arguments")
+        return [
+            c
+            for c in (node.named_children if node is not None else [])
+            if c.type != "comment"
+        ]
+
+    statements = []
+    for call in _descendants(tree.root_node, "call_expression"):
+        function = _unwrap(call.child_by_field_name("function"))
+        if function is None or function.type != "member_expression":
+            continue
+        op = _text(function.child_by_field_name("property"), content)
+        if op not in ("createTable", "alterTable", "dropTable"):
+            continue
+        schema = _unwrap(function.child_by_field_name("object"))
+        while (
+            schema is not None
+            and schema.type == "call_expression"
+            and _unwrap(schema.child_by_field_name("function")).type
+            == "member_expression"
+            and _text(
+                _unwrap(schema.child_by_field_name("function")).child_by_field_name(
+                    "property"
+                ),
+                content,
+            )
+            == "withSchema"
+        ):
+            schema = _unwrap(
+                _unwrap(schema.child_by_field_name("function")).child_by_field_name(
+                    "object"
+                )
+            )
+        if (
+            schema is None
+            or schema.type != "member_expression"
+            or _text(schema.child_by_field_name("property"), content) != "schema"
+            or in_down(call)
+        ):
+            continue
+        args = arguments_of(call)
+        table = string(args[0]) if args else None
+        if table is None:
+            continue
+        line = call.start_point.row + 1
+        if op == "dropTable":
+            statements.append((line, f"DROP TABLE {table};", ()))
+            continue
+        # The chain written on the builder: its column calls, in order.
+        added, changes, top = [], [], call
+        while True:
+            parent = top.parent
+            if (
+                parent is None
+                or parent.type != "member_expression"
+                or parent.parent is None
+                or parent.parent.type != "call_expression"
+            ):
+                break
+            method = _text(parent.child_by_field_name("property"), content)
+            outer = parent.parent
+            margs = arguments_of(outer)
+            at = outer.start_point.row + 1
+            if parent.child_by_field_name("property") is not None:
+                at = parent.child_by_field_name("property").start_point.row + 1
+            column = string(margs[0]) if margs else None
+            if method == "addColumn" and column:
+                added.append((at, column))
+            elif method == "dropColumn" and column:
+                changes.append((at, f"ALTER TABLE {table} DROP COLUMN {column};"))
+            elif method == "renameColumn" and column and len(margs) > 1:
+                to = string(margs[1])
+                if to:
+                    changes.append(
+                        (at, f"ALTER TABLE {table} RENAME COLUMN {column} TO {to};")
+                    )
+            elif method == "renameTo" and column:
+                changes.append((at, f"ALTER TABLE {table} RENAME TO {column};"))
+            top = outer
+        if op == "createTable":
+            body = list({c: (a, c) for a, c in added}.values())
+            if body:
+                statements.append(
+                    (
+                        line,
+                        f"CREATE TABLE {table} (\n"
+                        + ",\n".join(f"  {c} TEXT" for _, c in body)
+                        + "\n);",
+                        tuple(a for a, _ in body),
+                    )
+                )
+        else:
+            for at, column in added:
+                statements.append(
+                    (at, f"ALTER TABLE {table} ADD COLUMN {column} TEXT;", ())
+                )
+        statements.extend((at, text, ()) for at, text in changes)
+    return statements
 
 def imports_kysely(content):
     """Whether a script imports the kysely package (or one of its paths)."""

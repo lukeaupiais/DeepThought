@@ -172,6 +172,8 @@ from .tables import (
     extract_knex,
     extract_knex_schema,
     knex_identifier_mapper,
+    kysely_identifier_mapper,
+    extract_kysely_schema,
     knex_schema_ddl,
     extract_kysely,
     imports_kysely,
@@ -325,6 +327,25 @@ KNEX_SCHEMA_COLUMN_RULE = register_rule(
         "knex-schema-table).",
     )
 )
+KYSELY_SCHEMA_TABLE_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.kysely-schema-table",
+        "pattern_matched",
+        "Kysely schema builder migrations (schema.createTable, alterTable with "
+        "renameTo, dropTable, outside a migration's down) of the directory, "
+        "in a file importing kysely, written out as SQL and replayed in file "
+        "order, leave this table.",
+    )
+)
+KYSELY_SCHEMA_COLUMN_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.kysely-schema-column",
+        "pattern_matched",
+        "addColumn('c', ...) on a Kysely createTable or alterTable chain adds "
+        "this column, less dropColumn and renamed by renameColumn, as the "
+        "directory's migrations replay it (see kysely-schema-table).",
+    )
+)
 CODE_SQL_TABLE_RULE = register_rule(
     EvidenceRule(
         "data-contracts.code-create-table",
@@ -350,6 +371,7 @@ CODE_TABLE_RULES = {
     "go-code": (GO_CODE_TABLE_RULE, GO_CODE_COLUMN_RULE),
     "code-sql": (CODE_SQL_TABLE_RULE, CODE_SQL_COLUMN_RULE),
     "knex-schema": (KNEX_SCHEMA_TABLE_RULE, KNEX_SCHEMA_COLUMN_RULE),
+    "kysely-schema": (KYSELY_SCHEMA_TABLE_RULE, KYSELY_SCHEMA_COLUMN_RULE),
 }
 
 DDL_RULE = register_rule(
@@ -2637,14 +2659,23 @@ class DataContractTool(AnalysisTool):
             return directory
 
         package_mappers = defaultdict(set)
+        kysely_package_mappers = defaultdict(set)
         for file, content, tree in script_trees:
             options = knex_identifier_mapper(tree, content)
             if options is not None:
                 package_mappers[package_of(file)].add(options)
+            options = kysely_identifier_mapper(tree, content)
+            if options is not None:
+                kysely_package_mappers[package_of(file)].add(options)
         # A package configuring two different mappers fixes neither.
         knex_mappers = {
             package: next(iter(found))
             for package, found in package_mappers.items()
+            if len(found) == 1
+        }
+        kysely_mappers = {
+            package: next(iter(found))
+            for package, found in kysely_package_mappers.items()
             if len(found) == 1
         }
         knex_migrations = defaultdict(list)
@@ -2657,8 +2688,14 @@ class DataContractTool(AnalysisTool):
                 knex_constants.get(file),
                 knex_mappers.get(package_of(file)),
             )
+            reader = "knex-schema"
+            if not statements:
+                statements = extract_kysely_schema(
+                    tree, content, file, kysely_mappers.get(package_of(file))
+                )
+                reader = "kysely-schema"
             if statements:
-                created, changes = knex_schema_ddl(file, statements)
+                created, changes = knex_schema_ddl(file, statements, reader)
                 knex_schema_files.update((file, t.name.lower()) for t in created)
                 knex_migrations[posixpath.dirname(file)].append(
                     (file, created, changes)
@@ -7183,7 +7220,12 @@ class DataContractTool(AnalysisTool):
                         knex_counts["columns_read"] += 1
         # Kysely: table methods whose receiver a SCIP index resolves to
         # Kysely's own, or, in files no index covers, files importing kysely.
-        kysely_counts = {"calls_scip": 0, "not_kysely": 0, "no_scip_index": 0}
+        kysely_counts = {
+            "calls_scip": 0,
+            "not_kysely": 0,
+            "no_scip_index": 0,
+            "columns_read": 0,
+        }
         kysely_unindexed = set()
         partly_parsed = []
         for coverage in partial_scripts:
@@ -7214,7 +7256,13 @@ class DataContractTool(AnalysisTool):
                 )
             )
         for file, content, tree in [*script_trees, *partly_parsed]:
-            calls = extract_kysely(tree, content, file, result.definitions)
+            calls = extract_kysely(
+                tree,
+                content,
+                file,
+                result.definitions,
+                kysely_mappers.get(package_of(file)),
+            )
             if calls and not references.covers(file):
                 # The compiler decides what a call is; without its index the
                 # calls are not read, and the run says so.
@@ -7237,12 +7285,19 @@ class DataContractTool(AnalysisTool):
                 extra = {"indexer": tool, "receipt": receipt}
                 reads, writes = KYSELY_METHODS[call.method]
                 source = code(file, call.caller_id)
+                position = {"line": call.line, "column": call.column, **extra}
                 for name in call.tables:
                     target = table(file, table_key(name))
-                    position = {"line": call.line, "column": call.column, **extra}
                     for kind, used in (("READS", reads), ("WRITES", writes)):
                         if used:
                             link(kind, source, target, rule, position)
+                if call.text:
+                    # The columns its clauses name, read as the SQL it builds.
+                    statement = statement_tables(call.text)
+                    if statement.reader == "sqlglot" and statement_column_links(
+                        file, statement, source, rule, position
+                    ):
+                        kysely_counts["columns_read"] += 1
         # Doctrine ORM: entities, repositories and EntityManager calls.
         doctrine_classes, doctrine_uses, doctrine_renames = [], [], False
         php_texts = []

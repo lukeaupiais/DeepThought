@@ -3179,7 +3179,7 @@ class KyselyTests(unittest.TestCase):
         edges, counts, metrics = self.analyze(False, metrics=True)
         self.assertEqual(edges, [])
         # repo.ts and partial.ts (repaired); other.ts does not import kysely.
-        self.assertEqual(counts, {"calls_scip": 0, "not_kysely": 0, "no_scip_index": 8})
+        self.assertEqual(counts, {"calls_scip": 0, "not_kysely": 0, "no_scip_index": 8, "columns_read": 0})
         self.assertEqual(metrics["analysis_status"], "partial")
 
     def test_methods_resolved_through_a_scip_index(self):
@@ -3200,7 +3200,7 @@ class KyselyTests(unittest.TestCase):
                 ("WRITES", 'Repo.shadow.db.with("album")', "album", "kysely-scip"),
             ],
         )
-        self.assertEqual(counts, {"calls_scip": 7, "not_kysely": 2, "no_scip_index": 0})
+        self.assertEqual(counts, {"calls_scip": 7, "not_kysely": 2, "no_scip_index": 0, "columns_read": 0})
 
 
 class StatementTests(unittest.TestCase):
