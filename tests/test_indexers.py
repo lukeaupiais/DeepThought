@@ -43,7 +43,14 @@ FAKE = textwrap.dedent(
         import signal
         os.kill(os.getpid(), signal.SIGKILL)
     if os.environ.get("FAKE_HEAP_WHOLE") and "--target-only" not in argv:
-        # A workspace-wide run too large for any heap this machine has.
+        # A workspace-wide run too large for any heap this machine has,
+        # stopped after writing FAKE_HEAP_WRITTEN documents.
+        output = argv[argv.index("--output") + 1]
+        with open(output, "wb") as written:
+            for n in range(int(os.environ.get("FAKE_HEAP_WRITTEN", "0"))):
+                one = scip_pb2.Index()
+                one.documents.add().relative_path = "written%d.py" % n
+                written.write(one.SerializeToString())
         sys.stderr.write("FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\\n")
         sys.exit(134)
     if os.environ.get("FAKE_HEAP_MB") and "--max-old-space-size" not in os.environ.get("NODE_OPTIONS", ""):
@@ -319,6 +326,40 @@ class IndexersTest(unittest.TestCase):
         run = report["runs"][0]
         self.assertEqual(run["reason"], "indexer_failed", run)
         self.assertIn("heap limit (8192 MB) was too small", run["detail"])
+
+    def test_a_run_far_from_done_when_its_heap_ran_out_goes_to_parts(self):
+        # A tenth of the files written when 4 GB ran out: 9 GB would run out
+        # too, so the workspace is indexed in parts without that rerun.
+        self.fake("scip-python")
+        paths = [f"src/pkg/m{n}.py" for n in range(10)]
+        for path in paths:
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_text("x = 1\n")
+        calls = Path(self.out) / "calls"
+        with (
+            mock.patch.object(indexers, "_node_heap_limit_mb", return_value=4096),
+            mock.patch.object(indexers, "_indexer_heap_mb", return_value=9000),
+            mock.patch.object(indexers, "PART_FLOOR", 1),
+        ):
+            report = indexers.index_workspace(
+                self.root,
+                self.out,
+                languages=("python",),
+                environ=self.environ(
+                    FAKE_HEAP_WHOLE="1",
+                    FAKE_HEAP_WRITTEN="1",
+                    FAKE_CALLS=str(calls),
+                    FAKE_DOCUMENTS=",".join(paths),
+                ),
+            )
+        whole, *parts = report["runs"]
+        self.assertNotIn("rerun_with_heap_mb", whole.get("dependencies", {}))
+        self.assertIn("more than the 9000 MB", whole["detail"])
+        runs = calls.read_text().splitlines()
+        self.assertEqual(sum("--target-only" not in run for run in runs), 1, runs)
+        self.assertTrue(parts)
+        for path in paths:
+            self.assertEqual(report["coverage"][path]["status"], "covered", path)
 
     def test_parts_are_the_shortest_prefixes_that_fit(self):
         files = [f"a/x/{n}.py" for n in range(3)] + ["a/y/1.py", "a/1.py", "b/1.py"]
