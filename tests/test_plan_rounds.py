@@ -168,3 +168,13 @@ class MemberAddTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_new_method_stays_an_add(self):
         edit = {"op": "add", "kind": "method", "name": "Service.run", "uses": []}
         self.assertEqual(await self.loop._member_add(self.record, edit), edit)
+
+
+class UntouchedTest(unittest.IsolatedAsyncioTestCase):
+    async def test_a_step_adding_a_member_is_on_its_owner(self):
+        steps = {"e1": {"op": "add", "kind": "method", "name": "Tags.mute"}}
+        about = {"Tags": ["t"], "Users": ["u"]}
+        lines = await rounds.untouched(None, about, {}, steps)
+        self.assertEqual(lines[-1], "GOAL NAMES NO STEP IS ON  1 of 2: Users")
+        steps["e2"] = {"op": "add", "kind": "field", "name": "Users.muted: bool"}
+        self.assertEqual(await rounds.untouched(None, about, {}, steps), [])

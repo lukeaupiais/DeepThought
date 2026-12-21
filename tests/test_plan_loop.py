@@ -2524,6 +2524,83 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("you said (longer notes are the goal", report)
         self.assertNotIn("inputs to validate", report.split("DECIDED")[0])
 
+    async def test_the_check_s_own_name_answers_its_question_and_others_are_notes(self):
+        # A step changes a check two routes rely on. The agent answers by
+        # the check's name, not the question's handle: that settles the
+        # question. Words about a name the plan reaches nothing by are kept
+        # as a note, not refused.
+        repo, snapshot, names = await self.write(
+            {
+                "pyproject.toml": '[project]\nname = "shop"\n',
+                "db/schema.sql": "CREATE TABLE notes (id int, body text);\n",
+                "app/api.py": "import sqlite3\n"
+                "from fastapi import FastAPI\n"
+                "\n"
+                "app = FastAPI()\n"
+                "\n"
+                "def validate(body):\n"
+                "    if len(body) > 100:\n"
+                "        raise ValueError(body)\n"
+                "\n"
+                "def save(body):\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                '    conn.execute("INSERT INTO notes (body) VALUES (?)", (body,))\n'
+                "\n"
+                '@app.post("/notes")\n'
+                "def create(body: str):\n"
+                "    validate(body)\n"
+                "    save(body)\n"
+                "\n"
+                '@app.put("/notes")\n'
+                "def update(body: str):\n"
+                "    validate(body)\n"
+                "    save(body)\n",
+            },
+            contracts=True,
+            data=True,
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Allow longer notes",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        first = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["validate"]}],
+        )
+        self.assertIn("inputs to validate:", await plan_loop.round_text(self.service, plan, first))
+        said = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=["validate"],
+            reason="longer notes are the goal",
+        )
+        text = await plan_loop.round_text(self.service, plan, said)
+        self.assertNotIn("inputs to validate:", text)
+        report = await plan_loop.report_text(self.service, plan)
+        self.assertNotIn("inputs to validate", report.split("DECIDED")[0])
+        note = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=["export_notes"],
+            reason="exports stay as they are",
+        )
+        self.assertNotIn("not_found", note, note)
+        self.assertIn("exports stay as they are", note["recorded"][0])
+        self.assertIn("reaches nothing by export_notes", note["says"])
+        report = await plan_loop.report_text(self.service, plan)
+        self.assertIn("export_notes", report.split("DECIDED")[1])
+        bare = await plan_loop.edit_plan(self.service, plan=plan, decide=["nowhere_at_all"])
+        self.assertIn("give your reason", bare["not_found"][0])
+
     async def test_a_check_a_step_changes_asks_where_outside_input_reaches_it(self):
         # Two routes hand what a request carries to a check, then store it;
         # a third stores without it. A step changes the check and says

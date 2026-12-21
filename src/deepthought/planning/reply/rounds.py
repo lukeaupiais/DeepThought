@@ -1630,7 +1630,15 @@ async def render(
         if len(shown) > 8:
             out.append(f"  +{len(shown) - 8} more")
     out.extend(checked)
-    out += await untouched(service, plan.get("about_ids") or {}, step_nodes)
+    # A goal name the agent said something about is answered: not repeated.
+    spoken = {n.lower() for n in boundary_decisions(plan)}
+    for a in decisions:
+        if a in reached:
+            name = (fmt.short_name(reached[a]["place"].name) or reached[a]["place"].name).lower()
+            spoken |= {name, name.rsplit(".", 1)[-1]}
+    out += await untouched(
+        service, plan.get("about_ids") or {}, step_nodes, steps, said=spoken
+    )
     earlier_names = sorted({fmt.short_name(p.name) or p.name for p in earlier})
     if earlier_names:
         out.extend(
@@ -1683,9 +1691,15 @@ _TOUCHED = (
 )
 
 
-async def untouched(service, about_ids, step_nodes):
-    """The names the goal is about that no step is on yet, as a fact."""
+async def untouched(service, about_ids, step_nodes, steps=None, said=()):
+    """The names the goal is about that no step is on yet, as a fact. A
+    step adding a member (``Owner.member``) is on its owner."""
     nodes = sorted({i for ids, _ in step_nodes.values() for i in ids})
+    owners = {
+        str(step.get("name") or "").split(":", 1)[0].rsplit(".", 1)[0].strip()
+        for step in (steps or {}).values()
+        if step.get("op") == "add" and "." in str(step.get("name") or "").split(":", 1)[0]
+    }
     named = {n: ids for n, ids in about_ids.items() if ids}
     if not named:
         return []
@@ -1695,7 +1709,14 @@ async def untouched(service, about_ids, step_nodes):
         if nodes
         else set()
     )
-    left = [n for n, ids in named.items() if not hit & set(ids)]
+    left = [
+        n
+        for n, ids in named.items()
+        if not hit & set(ids)
+        and n not in owners
+        and n.lower() not in said
+        and n.rsplit(".", 1)[-1].lower() not in said
+    ]
     if not left:
         return []
     return [
