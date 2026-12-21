@@ -7136,9 +7136,9 @@ class DataContractTool(AnalysisTool):
                 for kind, used in (("READS", use.reads), ("WRITES", use.writes)):
                     if used:
                         link(kind, source, target, KNEX_QUERY_RULE, extra)
-                if use.text:
+                for text in use.texts:
                     # The columns its clauses name, read as the SQL it builds.
-                    statement = statement_tables(use.text)
+                    statement = statement_tables(text)
                     if (
                         statement.reader == "sqlglot" or statement.prefixed_text
                     ) and statement_column_links(
