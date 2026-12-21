@@ -4597,12 +4597,16 @@ class DataContractTool(AnalysisTool):
 
         # The columns of a query builder's statement whose text no SQL call
         # was seen running (a module's own wrapper runs it): at the builder.
-        run = {(u.file, u.statement.text) for u in go_uses if u.statement is not None}
+        run = {
+            (u.file, u.statement.text or u.statement.prefixed_text)
+            for u in go_uses
+            if u.statement is not None
+        }
         for item in built:
             if (item.file, item.statement.text) not in run:
                 statement_column_links(
                     item.file,
-                    item.statement,
+                    prefixed_columns(item.file, item.statement),
                     code(item.file, item.owner_id),
                     SQL_RULES["go-query-builder"],
                     {"line": item.line, "column": item.column},

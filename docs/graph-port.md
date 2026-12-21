@@ -11846,7 +11846,12 @@ table.
 - Once every table a prefixed statement names is declared, the statement
   is read again by sqlglot without the prefixes, and its column reads and
   writes are linked (metric `prefixed_statements_columns_read`). Statements
-  built by Go query builders get no columns this way.
+  Go query builders build (squirrel, go-sqlbuilder, goqu) are read the same
+  way: a marked table no longer drops the statement written out for its
+  columns. A column list kept in a helper, a function or a concrete type's
+  method with no parameters whose one statement returns a `[]string`
+  literal (`Select(s.columns()...)`), is the clause's columns (gofacts).
+  JavaScript builders (Knex, Kysely) read no columns yet, prefixed or not.
 
 | App (untuned) | Before | After |
 |---|---|---|
@@ -11854,3 +11859,5 @@ table.
 | mattermost-plugin-user-survey (squirrel, templated migrations) | 0 tables, 0 links | 2 tables, 16 links, all resolved |
 | NexusTrader (Python, psycopg/asyncpg, tables made in code) | 0 tables, 32 prefixed names unmatched | 7 tables, 32 links all resolved, 107 column links |
 | GamificationKit (TypeScript, pg, tables made in code) | 0 tables, 33 prefixed names unmatched | 5 tables, 33 links all resolved, 91 column links |
+| mattermost-plugin-user-survey (squirrel, prefixed builder statements) | 0 column links | 43 column links |
+| focalboard server (squirrel, prefixed builder statements) | 0 column links | 319 column links |

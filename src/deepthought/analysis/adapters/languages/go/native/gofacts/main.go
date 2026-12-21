@@ -6632,7 +6632,7 @@ func returningMethods(files []*ast.File, info *types.Info) {
 	for _, file := range files {
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Recv == nil || fn.Body == nil || fn.Type.Params.NumFields() != 0 || len(fn.Body.List) != 1 {
+			if !ok || fn.Body == nil || fn.Type.Params.NumFields() != 0 || len(fn.Body.List) != 1 {
 				continue
 			}
 			ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
@@ -6644,6 +6644,35 @@ func returningMethods(files []*ast.File, info *types.Info) {
 			}
 		}
 	}
+}
+
+// returnedFunc is the function or concrete type's method a call with no
+// arguments runs, when its one statement is a return (returningMethods).
+func returnedFunc(call *ast.CallExpr, info *types.Info) *types.Func {
+	if len(call.Args) != 0 {
+		return nil
+	}
+	var fn *types.Func
+	switch callee := ast.Unparen(call.Fun).(type) {
+	case *ast.Ident:
+		fn, _ = info.Uses[callee].(*types.Func)
+	case *ast.SelectorExpr:
+		if selection := info.Selections[callee]; selection != nil {
+			if selection.Kind() != types.MethodVal || types.IsInterface(selection.Recv()) {
+				return nil
+			}
+			fn, _ = selection.Obj().(*types.Func)
+		} else {
+			fn, _ = info.Uses[callee.Sel].(*types.Func)
+		}
+	}
+	if fn == nil {
+		return nil
+	}
+	if _, ok := returned[fn.Origin()]; !ok {
+		return nil
+	}
+	return fn.Origin()
 }
 
 // stringFunction is a module function or method with one string result:
@@ -7782,6 +7811,18 @@ func once(file ast.Node, info *types.Info) (map[*types.Var]*ast.CompositeLit, ma
 // an element without one.
 func stringsValue(arg ast.Expr, info *types.Info, f *flow, literals map[*types.Var]*ast.CompositeLit) ([][]string, bool) {
 	arg = ast.Unparen(arg)
+	if call, ok := arg.(*ast.CallExpr); ok {
+		// A function or a concrete type's method with no parameters whose
+		// one statement returns a []string literal (a column list kept in
+		// a helper, s.columns()): what that literal holds, its elements
+		// read with no variable of the caller known there.
+		fn := returnedFunc(call, info)
+		if fn == nil || f == nil {
+			return nil, false
+		}
+		r := returned[fn]
+		return stringsValue(r.expr, r.info, nil, nil)
+	}
 	if id, ok := arg.(*ast.Ident); ok {
 		v, ok := info.Uses[id].(*types.Var)
 		if !ok || literals[v] == nil {
@@ -7806,7 +7847,13 @@ func stringsValue(arg ast.Expr, info *types.Info, f *flow, literals map[*types.V
 	}
 	values := [][]string{}
 	for _, e := range literal.Elts {
-		if val := stringValue(e, info, f); val.known {
+		if f == nil {
+			if val := valueOf(e, info, func(*ast.Ident) (value, bool) { return unknown, false }, 1); val.known {
+				values = append(values, val.texts)
+			} else {
+				values = append(values, nil)
+			}
+		} else if val := stringValue(e, info, f); val.known {
 			values = append(values, val.texts)
 		} else {
 			values = append(values, nil)
