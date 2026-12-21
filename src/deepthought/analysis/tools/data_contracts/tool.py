@@ -170,6 +170,8 @@ from .tables import (
     extract_sequelize,
     extract_mongodb_collections,
     extract_knex,
+    extract_knex_schema,
+    knex_schema_ddl,
     extract_kysely,
     imports_kysely,
     KYSELY_METHODS,
@@ -302,6 +304,26 @@ GO_CODE_COLUMN_RULE = register_rule(
         "of the directory replayed (see go-code-create-table).",
     )
 )
+KNEX_SCHEMA_TABLE_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.knex-schema-table",
+        "pattern_matched",
+        "Knex schema builder migrations (schema.createTable, alterTable or "
+        "table, dropTable, renameTable outside a migration's down) of the "
+        "directory, written out as SQL and replayed in file order, leave this "
+        "table.",
+    )
+)
+KNEX_SCHEMA_COLUMN_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.knex-schema-column",
+        "pattern_matched",
+        "A column type method (t.string('c'), t.integer('c'), t.timestamps() "
+        "and the others) on the table of a Knex schema builder migration adds "
+        "this column, as the directory's migrations replay it (see "
+        "knex-schema-table).",
+    )
+)
 CODE_SQL_TABLE_RULE = register_rule(
     EvidenceRule(
         "data-contracts.code-create-table",
@@ -326,6 +348,7 @@ CODE_TABLE_RULES = {
     "alembic": (ALEMBIC_TABLE_RULE, ALEMBIC_COLUMN_RULE),
     "go-code": (GO_CODE_TABLE_RULE, GO_CODE_COLUMN_RULE),
     "code-sql": (CODE_SQL_TABLE_RULE, CODE_SQL_COLUMN_RULE),
+    "knex-schema": (KNEX_SCHEMA_TABLE_RULE, KNEX_SCHEMA_COLUMN_RULE),
 }
 
 DDL_RULE = register_rule(
@@ -2590,6 +2613,26 @@ class DataContractTool(AnalysisTool):
         # build tables as SQL migration files do, per directory.
         go_migrations = go_code_migrations(facts.calls)
         for _, files in sorted(go_migrations.items()):
+            tables, dropped, renamed = replay_tables(files)
+            ddl.extend(tables)
+            tables_dropped += dropped
+            tables_renamed += renamed
+        # Knex schema builder migrations, written out as SQL and replayed
+        # per directory as SQL migration files are.
+        knex_constants = _script_module_constants(result, script_trees)
+        knex_migrations = defaultdict(list)
+        knex_schema_files = set()
+        for file, content, tree in script_trees:
+            statements = extract_knex_schema(
+                tree, content, file, knex_constants.get(file)
+            )
+            if statements:
+                created, changes = knex_schema_ddl(file, statements)
+                knex_schema_files.update((file, t.name.lower()) for t in created)
+                knex_migrations[posixpath.dirname(file)].append(
+                    (file, created, changes)
+                )
+        for _, files in sorted(knex_migrations.items()):
             tables, dropped, renamed = replay_tables(files)
             ddl.extend(tables)
             tables_dropped += dropped
@@ -7063,9 +7106,8 @@ class DataContractTool(AnalysisTool):
                             },
                         )
         # Knex query builder.
-        knex_counts = {"queries": 0, "created": 0}
+        knex_counts = {"queries": 0, "created": 0, "columns_read": 0}
         knex_packages = dependents(KNEX_MODULES)
-        knex_constants = _script_module_constants(result, script_trees)
         for file, content, tree in script_trees:
             for use in extract_knex(
                 tree,
@@ -7079,6 +7121,8 @@ class DataContractTool(AnalysisTool):
                 extra = {"line": use.line, "column": use.column}
                 if use.declares:
                     knex_counts["created"] += 1
+                    if (use.file, use.table.lower()) in knex_schema_files:
+                        continue  # Declared with its columns by the replay.
                     link(
                         "DECLARES",
                         code(use.file, None),
@@ -7092,6 +7136,19 @@ class DataContractTool(AnalysisTool):
                 for kind, used in (("READS", use.reads), ("WRITES", use.writes)):
                     if used:
                         link(kind, source, target, KNEX_QUERY_RULE, extra)
+                if use.text:
+                    # The columns its clauses name, read as the SQL it builds.
+                    statement = statement_tables(use.text)
+                    if (
+                        statement.reader == "sqlglot" or statement.prefixed_text
+                    ) and statement_column_links(
+                        use.file,
+                        prefixed_columns(use.file, statement),
+                        source,
+                        KNEX_QUERY_RULE,
+                        extra,
+                    ):
+                        knex_counts["columns_read"] += 1
         # Kysely: table methods whose receiver a SCIP index resolves to
         # Kysely's own, or, in files no index covers, files importing kysely.
         kysely_counts = {"calls_scip": 0, "not_kysely": 0, "no_scip_index": 0}
