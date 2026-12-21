@@ -79,7 +79,11 @@ _INNER = (
 _KINDS = (
     "UNWIND $ids AS i MATCH (n) WHERE elementId(n) = i "
     "RETURN i AS id, n:DbTable OR n:DbColumn AS stored, n:Contract AS contract, "
-    "coalesce(n.name, n.qualified_name) AS name"
+    "coalesce(n.name, n.qualified_name) AS name, "
+    # Declared by a schema file a step itself changes: that step is the
+    # schema change, not a table that still needs one.
+    "EXISTS { MATCH (f:File)-[:DECLARES]->(n) WHERE f.path IN $files "
+    "OR any(t IN $files WHERE f.path ENDS WITH '/' + t) } AS made_here"
 )
 # Tables a type among nodes is stored in: mapped to the table, or to some
 # of its columns (an ORM model, a struct a query fills by column).
@@ -2168,8 +2172,17 @@ async def _boundaries(service, step_nodes, steps=None):
     ids = sorted({i for nodes, _ in step_nodes.values() for i in nodes})
     if not ids:
         return []
+    files = sorted(
+        {
+            str(s.get("target") or "").split(":", 1)[0]
+            for s in (steps or {}).values()
+            if s.get("target")
+        }
+    )
     lines = []
-    for r in await _read(service, _KINDS, ids=ids):
+    for r in await _read(service, _KINDS, ids=ids, files=files):
+        if r["made_here"]:
+            continue
         if r["stored"]:
             lines.append(
                 f"{r['name']}: stored data changes; existing rows need a migration"
