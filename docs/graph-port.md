@@ -9695,7 +9695,11 @@ of that function passes, as the scip-python index resolves the calls
 class attribute through a class with no base but `object` (`Names.SEND`),
 bound once in the class body to a fixed text and never assigned again
 there; an Enum member or an attribute read through an instance is not
-folded. Untuned repositories: dograh's 9 worker functions (a settings class
+folded. A call of a module-level function the index resolves takes the
+value the function returns when its last statement is its only `return`:
+statements before it (a guard raising on a bad argument, a local name)
+are followed, so `"/api/cases/" + case_id` after an id check still gives
+`/api/cases/{?}`. Untuned repositories: dograh's 9 worker functions (a settings class
 mixing `func(...)` and bare functions) all link to the 9 job names its
 `enqueue_job(FunctionNames.X, ...)` helper is called with across 12 files;
 LongParser's 6 settings-class functions are read and the 2 job names its

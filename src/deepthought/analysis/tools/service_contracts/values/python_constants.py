@@ -25,7 +25,7 @@ no index covers) is left to the importing file's own folding.
 import re
 
 from ..environment.environment_reads import EnvRead, EnvironmentValues
-from .folding import Folder, text
+from .folding import Folder, _python_returned, text
 from ..routes.http import PLACEHOLDER
 
 _MAX_DEPTH = 8
@@ -118,7 +118,7 @@ class ModuleConstants:
 
     def _returned(self, node, folder, depth):
         """The value a call of a module-level function returns when the
-        function's body is one ``return`` statement, else None."""
+        function's last statement is its only ``return``, else None."""
         callee = node.child_by_field_name("function")
         if callee is None:
             return None
@@ -162,24 +162,13 @@ class ModuleConstants:
             or function.parent != root
         ):
             return None
-        body = function.child_by_field_name("body")
-        statements = [
-            c
-            for c in (body.named_children if body is not None else ())
-            if c.type != "comment"
-        ]
-        if (
-            statements
-            and statements[0].type == "expression_statement"
-            and statements[0].named_children
-            and statements[0].named_children[0].type == "string"
-        ):
-            statements = statements[1:]  # its docstring
-        if len(statements) != 1 or statements[0].type != "return_statement":
+        # What the body returns on every path: its last statement, the only
+        # return; statements before it (a guard raising on a bad argument,
+        # logging) return nothing.
+        returned = _python_returned(function.child_by_field_name("body"))
+        if returned is None:
             return None
-        values = [c for c in statements[0].named_children if c.type != "comment"]
-        if len(values) != 1:
-            return None
+        values = [returned]
         if depth >= _MAX_DEPTH:
             return PLACEHOLDER
         module = Folder("python", root, content)
