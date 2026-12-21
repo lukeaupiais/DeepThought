@@ -6504,10 +6504,10 @@ async def _seam_facts(plan, ids):
 
 
 async def _vague(plan, c, edit, shaped):
-    """Refuse a behaviour step whose statements cannot stand: a step on a
-    data record (members, no code of its own) other files use must give
-    the record's members, unless it says a member accepts other values
-    (failure or range); a lone shape statement needs the header. Every other
+    """Refuse a behaviour step whose statements cannot stand: a lone shape
+    statement needs the header. A step on a data record (members, no code
+    of its own) that names no member is taken as a change to what its
+    members hold: their users are reached as a range. Every other
     behaviour step is added: the graph lists who sees a difference
     (``users`` in ``_refresh_stated``). Returns what the step was refused
     with, or None."""
@@ -6534,7 +6534,12 @@ async def _vague(plan, c, edit, shaped):
     held = st.records(st.seams(facts))
     if held and not any(x["kind"] in ("range", "failure") for x in stated):
         if not (c.get("signature") or edit.get("signature") or c.get("signatures")):
-            return await refuse(st.record_question(sorted({f["name"] for f in held})))
+            # Taken as a change to what the record holds: every user of its
+            # members is reached, and the reply says how naming the member
+            # narrows that.
+            shaped.setdefault("facts", []).append(
+                st.record_fact(sorted({f["name"] for f in held}))
+            )
         # A record header that adds no member changes what its members
         # hold or accept (a wider type, a rule on one): what it holds now
         # covers more or less, so the graph reaches its users as a range.
@@ -7338,7 +7343,7 @@ async def _edit_plan(
 
     if kinds == ["step"]:
         given = list(steps or []) + ([step] if step else [])
-        added, refused, lines, shapes = [], [], [], []
+        added, refused, lines, shapes, facts = [], [], [], [], []
         # The steps each given step became (by the given step's identity).
         made = {}
         earlier = _changes(record)
@@ -7418,6 +7423,7 @@ async def _edit_plan(
                     refused.append(vague)
                     continue
                 shapes.extend(shaped.get("lines", []))
+                facts.extend(shaped.get("facts", []))
                 edits = ps._session(service, session_id)["edits"]
                 for one in shaped["steps"]:
                     if one["id"] in edits:
@@ -7469,6 +7475,8 @@ async def _edit_plan(
             out["held"] = held
         if shapes:
             out["shape"] = shapes
+        if facts:
+            out["facts"] = facts
         # A refused step waits for an answer (the refine phase) until a
         # step on its target is added or it is withdrawn.
         waiting = record.setdefault("refused", {})
@@ -9650,6 +9658,36 @@ async def round_text(service, plan_id, reply, whole=False):
     return f"PLAN {plan_id}\n" + "\n".join(rounds.said_once(lines))
 
 
+_MEMBER_USE = re.compile(r"^(reads|writes|uses type \w+,?|uses) ((?:\w+\.\w+(?:, )?)+)$")
+
+
+def _open_reason(why):
+    """The line an open place is grouped under, and the members it names.
+
+    Places using different members of one record share a line ("reads
+    Bookmark: URL, ID"), so a widely used record is one line per kind of
+    use, not one per member."""
+    found = _MEMBER_USE.match(why)
+    if not found:
+        return rounds._short_why(why, 90), ()
+    names = [n for n in found.group(2).split(", ") if n]
+    owners = {n.split(".", 1)[0] for n in names}
+    if len(owners) != 1:
+        return rounds._short_why(why, 90), ()
+    verb = found.group(1).rstrip(",")
+    verb = "uses type" if verb.startswith("uses type") else verb
+    owner = owners.pop()
+    return f"{verb} {owner}", [n.split(".", 1)[1] for n in names]
+
+
+def _passes_along(why):
+    """True for a reason that only hands the change on (it calls changed
+    code), not one that uses the changed data itself."""
+    return why.startswith(("calls ", "runs ", "passes ")) or bool(
+        re.match(r"step e\d+ changes what it uses", why)
+    )
+
+
 async def report_text(service, plan_id, *, everything=False):
     """The plan as a hand-off, a screen long: the goal, one line per step,
     what is still open (no step on it, nothing said about it), and what was
@@ -9670,7 +9708,7 @@ async def report_text(service, plan_id, *, everything=False):
     open_ = _open(reached, decided)
     # Open places grouped by what reaches them: one line per reason (the
     # callers of one changed function are one line), its places named.
-    groups, seen = OrderedDict(), set()
+    groups, seen, folded = OrderedDict(), set(), {}
     for anchor, row in sorted(
         open_.items(), key=lambda kv: (kv[1]["place"].file, kv[1]["place"].line or 0)
     ):
@@ -9688,14 +9726,37 @@ async def report_text(service, plan_id, *, everything=False):
             why,
         )
         why = re.sub(r",? *(?:\(via [^)]*\)|through \S+|via \S+)\s*$", "", why).strip()
-        groups.setdefault(rounds._short_why(why, 90), []).append((name, place))
+        key, members = _open_reason(why)
+        groups.setdefault(key, []).append((name, place))
+        if members:
+            folded.setdefault(key, OrderedDict()).update(dict.fromkeys(members))
     ordered = sorted(
         groups.items(),
-        key=lambda kv: (all(ps._is_test(p.file) for _, p in kv[1]), -len(kv[1])),
+        key=lambda kv: (
+            all(ps._is_test(p.file) for _, p in kv[1]),
+            _passes_along(kv[0]),
+            -len(kv[1]),
+        ),
     )
     count = sum(len(v) for v in groups.values())
     lines += ["", f"OPEN  {count} with no step on them and nothing said"]
+    # Places that only hand the change on (they call changed code) fold into
+    # one line when places using the data itself are listed above them;
+    # everything=True lists them like the rest.
+    along = []
+    if most and not everything:
+        direct = [kv for kv in ordered if not _passes_along(kv[0])]
+        along = [kv for kv in ordered if _passes_along(kv[0])]
+        if direct and along:
+            ordered = direct
+        else:
+            along = []
     for why, held in ordered[:most]:
+        if why in folded:
+            parts = list(folded[why])
+            why = why + ": " + ", ".join(parts[:5]) + (
+                f" +{len(parts) - 5}" if len(parts) > 5 else ""
+            )
         names = [n for n, _ in held]
         if len(held) == 1:
             n, p = held[0]
@@ -9705,6 +9766,13 @@ async def report_text(service, plan_id, *, everything=False):
         lines.append(f"  {head}: {why}")
     if most and len(ordered) > most:
         lines.append(f"  +{len(ordered) - most} more reason(s)")
+    if along:
+        n = sum(len(held) for _, held in along)
+        via = ", ".join(
+            f"{why.replace('calls ', '', 1)} ({len(held)})" for why, held in along[:3]
+        )
+        more = f" +{len(along) - 3}" if len(along) > 3 else ""
+        lines.append(f"  +{n} only call changed code: {via}{more}")
     # One line per thing said: the places it was said about, then the words.
     said = OrderedDict()
     for anchor, made in decided.items():

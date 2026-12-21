@@ -1612,6 +1612,7 @@ async def render(
     if not whole and not (reply or {}).get("recorded") and says:
         out.append(f"DONE  {_short_why(says, 300)}")
     out += refused
+    out += [f"NOTE  {line}" for line in (reply or {}).get("facts") or ()]
     if not steps:
         return out
     # Steps this call made or changed (``e3: ...`` in what the reply says).

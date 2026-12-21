@@ -198,3 +198,23 @@ class ReturnsManyTest(unittest.TestCase):
         source = "async def get(\n    self,\n    *,\n    slug: str,\n) -> List[Article]:\n    pass\n"
         header = rounds._header("async def get(\n    self,…", source)
         self.assertTrue(rounds._returns_many(header))
+
+
+class OpenReasonTest(unittest.TestCase):
+    def test_uses_of_one_record_share_a_line_and_callers_are_pass_along(self):
+        from deepthought.planning import loop
+
+        self.assertEqual(
+            loop._open_reason("reads Note.title, Note.body"),
+            ("reads Note", ["title", "body"]),
+        )
+        self.assertEqual(loop._open_reason("reads Note.id")[0], "reads Note")
+        self.assertEqual(
+            loop._open_reason("uses type Note, Note.id"), ("uses type Note", ["id"])
+        )
+        # Members of two records stay as said.
+        self.assertEqual(loop._open_reason("reads Note.id, User.id")[1], ())
+        self.assertTrue(loop._passes_along("calls save_note"))
+        self.assertTrue(loop._passes_along("step e4 changes what it uses"))
+        self.assertFalse(loop._passes_along("reads Note"))
+        self.assertFalse(loop._passes_along("step e4 shares notes with it: writes the same data"))
