@@ -173,6 +173,8 @@ from .tables import (
     extract_knex,
     extract_objection_classes,
     extract_tortoise,
+    extract_peewee,
+    peewee_table_name,
     bun_model,
     BUN_MODULE,
     BUN_QUERIES,
@@ -2212,6 +2214,58 @@ ENT_PREDICATE_RULE = register_rule(
         "that package by its import path: the code reads the field's column.",
     )
 )
+PEEWEE_TABLE_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.peewee-table",
+        "pattern_matched",
+        "A class extending peewee's Model (or a playhouse model class such "
+        "as FTS5Model), imported from peewee or playhouse by name, with *, "
+        "or through the module, directly or through classes of the project "
+        "named by a unique class name, whose Meta sets table_name (db_table "
+        "in peewee 2) to this name.",
+    )
+)
+PEEWEE_DEFAULT_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.peewee-default-table-name",
+        "pattern_matched",
+        "A peewee model as data-contracts.peewee-table without "
+        "Meta.table_name: peewee's own default, the class name in lower case "
+        "with non-word characters made _ (its snake case when "
+        "legacy_table_names is False in its Meta or a base's). Models whose "
+        "Meta (or a base's) sets table_function, and classes other models "
+        "extend that declare no fields of their own, get none.",
+    )
+)
+PEEWEE_COLUMN_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.peewee-column",
+        "pattern_matched",
+        "A field of a peewee model (or of a class it extends) assigned a "
+        "peewee or playhouse field class: its column is column_name, else "
+        "the field name, with _id after it for a ForeignKeyField not "
+        "already ending in _id; an implicit id when no field is the primary "
+        "key and Meta sets none. ManyToManyField holds no column. Declared "
+        "for a table whose migrations give no columns.",
+    )
+)
+PEEWEE_QUERY_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.peewee-query",
+        "pattern_matched",
+        "A query method called on a class written by the unique name of a "
+        "peewee model: select, get, get_or_none, get_by_id, filter, exists "
+        "and count read, create, insert*, replace*, update, delete* and "
+        "bulk_* write, get_or_create does both; save() or delete_instance() "
+        "on an instance writes (self, or a name assigned only from the "
+        "model). A model given to join, join_from, switch or select of a "
+        "chain starting at a model is read. Model.field read anywhere reads "
+        "that column, a Model.field key of a dict given to update, insert or "
+        "replace writes it, and keyword arguments of get, filter and the "
+        "like read the fields they name, those of create and update write "
+        "them.",
+    )
+)
 TORTOISE_TABLE_RULE = register_rule(
     EvidenceRule(
         "data-contracts.tortoise-table",
@@ -3931,6 +3985,129 @@ class DataContractTool(AnalysisTool):
                     {**extra, "field": field},
                     labels=("DbColumn", "Contract"),
                 )
+        # peewee models, their columns and queries.
+        peewee_counts = {
+            "models": 0,
+            "linked": 0,
+            "not_a_model": 0,
+            "columns_read": 0,
+            "table_function": 0,
+            "columns": 0,
+            "columns_declared": 0,
+            "not_a_table_column": 0,
+        }
+        peewee_classes, peewee_uses = [], []
+        for file, content, tree in python_trees:
+            found = extract_peewee(tree, content, file, result.definitions)
+            peewee_classes.extend(found[0])
+            peewee_uses.extend(found[1])
+        peewee_named = defaultdict(list)
+        for c in peewee_classes:
+            peewee_named[c.name].append(c)
+
+        def peewee_chain(c, seen=()):
+            """The classes from ``c`` up to a peewee model class, or None
+            when its bases do not lead there through classes of one name
+            each."""
+            if any(b.startswith("peewee") for b in c.bases):
+                return [c]
+            if len(seen) > 8:
+                return None
+            for base in c.bases:
+                found = peewee_named.get(base, [])
+                if len(found) == 1 and found[0] not in seen:
+                    rest = peewee_chain(found[0], (*seen, c))
+                    if rest is not None:
+                        return [c, *rest]
+            return None
+
+        peewee_lineages = {
+            c.name: lineage
+            for c in peewee_classes
+            if len(peewee_named[c.name]) == 1
+            and (lineage := peewee_chain(c)) is not None
+        }
+        peewee_extended = {
+            base for lineage in peewee_lineages.values() for base in lineage[0].bases
+        }
+        peewee_models = {}
+        for name, lineage in peewee_lineages.items():
+            c = lineage[0]
+            own = dict(c.meta)
+            inherited = {}
+            for owner in reversed(lineage):
+                inherited.update(owner.meta)
+            if not own.get("table_name"):
+                if inherited.get("table_function"):
+                    peewee_counts["table_function"] += 1
+                    continue
+                if name in peewee_extended and not c.fields:
+                    continue
+            named = own.get("table_name") or peewee_table_name(
+                name, inherited.get("legacy_table_names") != "False"
+            )
+            target = table(c.file, named)
+            peewee_counts["models"] += 1
+            link(
+                "MAPS_TO",
+                code(c.file, c.model_id),
+                target,
+                PEEWEE_TABLE_RULE if own.get("table_name") else PEEWEE_DEFAULT_RULE,
+                {"model": name, "line": c.line, "column": c.column},
+            )
+            fields = {}
+            for owner in reversed(lineage):
+                for field, column, _ in owner.fields:
+                    fields[field] = (owner, column)
+            if (
+                not any(primary for o in lineage for _, _, primary in o.fields)
+                and "primary_key" not in inherited
+                and "peewee" in lineage[-1].bases
+            ):
+                fields.setdefault("id", (None, "id"))
+            columns = {}
+            for field, (owner, column) in fields.items():
+                found = column_for(
+                    target,
+                    column,
+                    (owner or c).file,
+                    PEEWEE_COLUMN_RULE,
+                    peewee_counts,
+                    field,
+                    None if owner is None else c.line,
+                )
+                if found is not None:
+                    columns[field] = found
+            peewee_models[name] = (target, columns)
+        for use in peewee_uses:
+            model = peewee_models.get(use.model)
+            if model is None or (
+                use.through is not None and use.through not in peewee_models
+            ):
+                if use.field is None:
+                    peewee_counts["not_a_model"] += 1
+                continue
+            target, columns = model
+            source = code(use.file, use.caller_id)
+            extra = {"model": use.model, "line": use.line, "column": use.column}
+            if use.field is None:
+                peewee_counts["linked"] += 1
+                for kind, used in (("READS", use.reads), ("WRITES", use.writes)):
+                    if used:
+                        link(kind, source, target, PEEWEE_QUERY_RULE, extra)
+                continue
+            column = columns.get(use.field)
+            if column is None:
+                continue
+            peewee_counts["columns_read"] += 1
+            link(
+                "WRITES_COLUMN" if use.writes else "READS_COLUMN",
+                source,
+                column,
+                PEEWEE_QUERY_RULE,
+                {**extra, "field": use.field},
+                labels=("DbColumn", "Contract"),
+            )
         django_counts = {
             "linked_scip": 0,
             "historical": 0,
@@ -9267,6 +9444,7 @@ class DataContractTool(AnalysisTool):
                     "document_collections": dict(document_counts),
                     "knex": knex_counts,
                     "tortoise": tortoise_counts,
+                    "peewee": peewee_counts,
                     "bun": bun_counts,
                     "beego": beego_counts,
                     "ent": ent_counts,

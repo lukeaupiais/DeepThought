@@ -5474,6 +5474,109 @@ def _tortoise_names(root, content):
     return model_names, field_modules, field_classes
 
 
+def _model_receivers(root, content):
+    """(model_of, instance_model) for a Python module: the class name a
+    receiver writes (User, models.User, capitalized), and the class whose
+    instance a name holds (self in a class body; a name its function
+    assigns only from the class's constructor or queries, or types as
+    it)."""
+
+    def model_of(node):
+        """The class name a receiver writes: User, models.User."""
+        if node is None or node.type not in ("identifier", "attribute"):
+            return None
+        written = _text(node, content).rpartition(".")[2]
+        return written if written[:1].isupper() else None
+
+    def scope_of(node):
+        scope = node.parent
+        while scope is not None and scope.type not in (
+            "function_definition",
+            "module",
+        ):
+            scope = scope.parent
+        return scope
+
+    def annotated(annotation):
+        """The class an annotation names (User, models.User, Optional[User],
+        User | None), or None."""
+        text = re.sub(r"\s+", "", _text(annotation, content))
+        match = re.fullmatch(r"(?:Optional\[)?([\w.]+)\]?(?:\|None)?", text)
+        if match is None or text.count("[") != text.count("]"):
+            return None
+        written = match.group(1).rpartition(".")[2]
+        return written if written[:1].isupper() else None
+
+    # Names holding a model instance, by the function declaring them:
+    # assigned X(...) or a query of X, or a parameter typed X.
+    instances = defaultdict(set)
+    for node in _descendants(root, "assignment"):
+        left = node.child_by_field_name("left")
+        right = node.child_by_field_name("right")
+        if left is None or left.type != "identifier" or right is None:
+            continue
+        value = right
+        if value.type == "await" and value.named_children:
+            value = value.named_children[0]
+        model = None
+        if value.type == "call":
+            function = value.child_by_field_name("function")
+            if function is not None and function.type == "identifier":
+                model = model_of(function)
+            else:
+                inner = value
+                while inner is not None and inner.type == "call":
+                    function = inner.child_by_field_name("function")
+                    if function is None or function.type != "attribute":
+                        break
+                    receiver = function.child_by_field_name("object")
+                    if receiver is not None and receiver.type == "call":
+                        inner = receiver
+                        continue
+                    model = model_of(receiver)
+                    break
+        annotation = node.child_by_field_name("type")
+        if annotation is not None:
+            model = annotated(annotation)
+        instances[scope_of(node).id, _text(left, content)].add(model)
+    for node in _descendants(root, "typed_parameter"):
+        name = next((c for c in node.named_children if c.type == "identifier"), None)
+        annotation = node.child_by_field_name("type")
+        if name is None or annotation is None:
+            continue
+        instances[scope_of(node).id, _text(name, content)].add(annotated(annotation))
+    owners = {
+        key: next(iter(found))
+        for key, found in instances.items()
+        if len(found) == 1 and None not in found
+    }
+
+    def instance_model(receiver):
+        if receiver is None:
+            return None
+        if receiver.type == "identifier" and _text(receiver, content) == "self":
+            scope = receiver.parent
+            while scope is not None and scope.type != "class_definition":
+                scope = scope.parent
+            if scope is None:
+                return None
+            return _text(scope.child_by_field_name("name"), content)
+        if receiver.type != "identifier":
+            return None
+        scope = receiver.parent
+        written = _text(receiver, content)
+        while scope is not None:
+            if scope.type in ("function_definition", "module"):
+                if (scope.id, written) in owners:
+                    return owners[scope.id, written]
+                if (scope.id, written) in instances:
+                    return None
+            scope = scope.parent
+        return None
+
+
+    return model_of, instance_model
+
 def extract_tortoise(tree, content, file, definitions):
     """(models, accesses) of one Python file using Tortoise ORM: model
     classes with their table and column fields, and the queries the file
@@ -5586,98 +5689,7 @@ def extract_tortoise(tree, content, file, definitions):
                 continue
             return methods, keys, top
 
-    def model_of(node):
-        """The class name a receiver writes: User, models.User."""
-        if node is None or node.type not in ("identifier", "attribute"):
-            return None
-        written = _text(node, content).rpartition(".")[2]
-        return written if written[:1].isupper() else None
-
-    def scope_of(node):
-        scope = node.parent
-        while scope is not None and scope.type not in (
-            "function_definition",
-            "module",
-        ):
-            scope = scope.parent
-        return scope
-
-    def annotated(annotation):
-        """The class an annotation names (User, models.User, Optional[User],
-        User | None), or None."""
-        text = re.sub(r"\s+", "", _text(annotation, content))
-        match = re.fullmatch(r"(?:Optional\[)?([\w.]+)\]?(?:\|None)?", text)
-        if match is None or text.count("[") != text.count("]"):
-            return None
-        written = match.group(1).rpartition(".")[2]
-        return written if written[:1].isupper() else None
-
-    # Names holding a model instance, by the function declaring them:
-    # assigned X(...) or a query of X, or a parameter typed X.
-    instances = defaultdict(set)
-    for node in _descendants(root, "assignment"):
-        left = node.child_by_field_name("left")
-        right = node.child_by_field_name("right")
-        if left is None or left.type != "identifier" or right is None:
-            continue
-        value = right
-        if value.type == "await" and value.named_children:
-            value = value.named_children[0]
-        model = None
-        if value.type == "call":
-            function = value.child_by_field_name("function")
-            if function is not None and function.type == "identifier":
-                model = model_of(function)
-            else:
-                inner = value
-                while inner is not None and inner.type == "call":
-                    function = inner.child_by_field_name("function")
-                    if function is None or function.type != "attribute":
-                        break
-                    receiver = function.child_by_field_name("object")
-                    if receiver is not None and receiver.type == "call":
-                        inner = receiver
-                        continue
-                    model = model_of(receiver)
-                    break
-        annotation = node.child_by_field_name("type")
-        if annotation is not None:
-            model = annotated(annotation)
-        instances[scope_of(node).id, _text(left, content)].add(model)
-    for node in _descendants(root, "typed_parameter"):
-        name = next((c for c in node.named_children if c.type == "identifier"), None)
-        annotation = node.child_by_field_name("type")
-        if name is None or annotation is None:
-            continue
-        instances[scope_of(node).id, _text(name, content)].add(annotated(annotation))
-    owners = {
-        key: next(iter(found))
-        for key, found in instances.items()
-        if len(found) == 1 and None not in found
-    }
-
-    def instance_model(receiver):
-        if receiver is None:
-            return None
-        if receiver.type == "identifier" and _text(receiver, content) == "self":
-            scope = receiver.parent
-            while scope is not None and scope.type != "class_definition":
-                scope = scope.parent
-            if scope is None:
-                return None
-            return _text(scope.child_by_field_name("name"), content)
-        if receiver.type != "identifier":
-            return None
-        scope = receiver.parent
-        written = _text(receiver, content)
-        while scope is not None:
-            if scope.type in ("function_definition", "module"):
-                if (scope.id, written) in owners:
-                    return owners[scope.id, written]
-                if (scope.id, written) in instances:
-                    return None
-            scope = scope.parent
-        return None
+    model_of, instance_model = _model_receivers(root, content)
 
     accesses = []
     for call in _descendants(root, "call"):
@@ -5726,6 +5738,350 @@ def extract_tortoise(tree, content, file, definitions):
             )
         )
     return models, accesses
+
+
+# peewee (and its playhouse extensions).
+PEEWEE_MODULES = ("peewee", "playhouse")
+# The model classes peewee and playhouse declare, for modules that import
+# them with ``*``.
+PEEWEE_MODEL_CLASSES = frozenset({"Model", "FTSModel", "FTS5Model", "VirtualModel"})
+PEEWEE_READS = frozenset(
+    {"select", "get", "get_or_none", "get_by_id", "filter", "exists", "count"}
+)
+PEEWEE_WRITES = frozenset(
+    {
+        "create",
+        "insert",
+        "insert_many",
+        "insert_from",
+        "replace",
+        "replace_many",
+        "update",
+        "delete",
+        "delete_by_id",
+        "bulk_create",
+        "bulk_update",
+        "set_by_id",
+    }
+)
+PEEWEE_READ_WRITES = frozenset({"get_or_create"})
+PEEWEE_KEY_READS = frozenset({"get", "get_or_none", "filter", "get_or_create"})
+PEEWEE_KEY_WRITES = frozenset({"create", "insert", "update", "replace"})
+# Methods whose model arguments a query also reads (joins, selected models).
+PEEWEE_MODEL_ARGUMENTS = frozenset({"join", "join_from", "switch", "select"})
+PEEWEE_KEYS = frozenset({"ForeignKeyField", "DeferredForeignKey"})
+PEEWEE_NO_COLUMN = frozenset({"ManyToManyField", "DeferredThroughModel"})
+PEEWEE_PRIMARY = frozenset(
+    {
+        "AutoField",
+        "BigAutoField",
+        "PrimaryKeyField",
+        "IdentityField",
+        "RowIDField",
+        "DocIDField",
+    }
+)
+
+
+@dataclass(frozen=True)
+class PeeweeModel:
+    file: str
+    model_id: str | None
+    name: str
+    # Written bases: "peewee" for peewee's Model, "peewee:virtual" for
+    # another of its model classes, else the class name.
+    bases: tuple
+    # Meta options read: table_name (or peewee 2's db_table),
+    # legacy_table_names, table_function, primary_key.
+    meta: tuple
+    # (field name, column, primary key) of each column field, in order.
+    fields: tuple
+    line: int
+    column: int
+
+
+@dataclass(frozen=True)
+class PeeweeUse:
+    """A query through a model class or instance (``field`` None), or a
+    field of a model read or written (``Model.field``, a keyword)."""
+
+    file: str
+    caller_id: str | None
+    model: str
+    reads: bool
+    writes: bool
+    line: int
+    column: int
+    field: str | None = None
+    # A model whose query this joins or selects ``model`` in.
+    through: str | None = None
+
+
+def _peewee_names(root, content):
+    """(models, modules, fields, star): names bound to peewee's model
+    classes, to peewee or playhouse modules, and to their field classes,
+    and whether the module imports one of them with ``*``."""
+    models, fields, star = set(), set(), False
+    modules = {
+        alias
+        for alias, module in _module_aliases(root, content).items()
+        if module.split(".")[0] in PEEWEE_MODULES
+    }
+    for node in root.named_children:
+        if node.type != "import_from_statement":
+            continue
+        module = node.child_by_field_name("module_name")
+        origin = _text(module, content) if module is not None else ""
+        if origin.split(".")[0] not in PEEWEE_MODULES:
+            continue
+        if any(c.type == "wildcard_import" for c in node.named_children):
+            star = True
+        for child in node.children_by_field_name("name"):
+            if child.type == "aliased_import":
+                name = _text(child.child_by_field_name("name"), content)
+                local = _text(child.child_by_field_name("alias"), content)
+            else:
+                name = local = _text(child, content)
+            if name.endswith("Model"):
+                models.add(local)
+            elif name.endswith("Field") or name == "DeferredForeignKey":
+                fields.add(local)
+    return models, modules, fields, star
+
+
+def extract_peewee(tree, content, file, definitions):
+    """(models, uses) of one Python module using peewee: model classes with
+    their Meta options and column fields, and the queries, joins and field
+    references the module makes through a model class or an instance of
+    one. Model names are resolved by the caller."""
+    root = tree.root_node
+    model_names, modules, field_names, star = _peewee_names(root, content)
+    # Models are declared where peewee is imported; queries anywhere.
+    declares = bool(model_names or modules or field_names or star)
+
+    def field_class(function):
+        written = _text(function, content)
+        head, _, kind = written.rpartition(".")
+        if head:
+            return kind if head.split(".")[0] in modules else None
+        if written in field_names or (
+            star and (written.endswith("Field") or written == "DeferredForeignKey")
+        ):
+            return written
+        return None
+
+    models = []
+    for node in _descendants(root, "class_definition") if declares else ():
+        name_node = node.child_by_field_name("name")
+        supers = node.child_by_field_name("superclasses")
+        if name_node is None or supers is None:
+            continue
+        bases = []
+        for base in supers.named_children:
+            written = _text(base, content)
+            head, _, last = written.rpartition(".")
+            if (
+                written in model_names
+                or (star and written in PEEWEE_MODEL_CLASSES)
+                or (head.split(".")[0] in modules and last.endswith("Model"))
+            ):
+                # Virtual (full-text search) models have no implicit id.
+                bases.append("peewee" if last == "Model" else "peewee:virtual")
+            elif base.type in ("identifier", "attribute"):
+                bases.append(last)
+        if not bases:
+            continue
+        body = node.child_by_field_name("body")
+        meta, fields = [], []
+        for statement in body.named_children if body is not None else ():
+            if statement.type == "class_definition":
+                if _text(statement.child_by_field_name("name"), content) != "Meta":
+                    continue
+                for key, value in _assignments(
+                    statement.child_by_field_name("body"), content
+                ):
+                    if key in ("table_name", "db_table"):
+                        meta.append(("table_name", _string(value, content)))
+                    elif key in ("legacy_table_names", "table_function", "primary_key"):
+                        meta.append((key, _text(value, content)))
+                continue
+            if statement.type != "expression_statement" or not statement.named_children:
+                continue
+            assignment = statement.named_children[0]
+            if assignment.type != "assignment":
+                continue
+            left = assignment.child_by_field_name("left")
+            right = assignment.child_by_field_name("right")
+            if left is None or left.type != "identifier" or right is None:
+                continue
+            if right.type != "call":
+                continue
+            kind = field_class(right.child_by_field_name("function"))
+            if kind is None or kind in PEEWEE_NO_COLUMN:
+                continue
+            keywords = _keyword_arguments(right, content)
+            field_name = _text(left, content)
+            column = _string(keywords.get("column_name"), content)
+            if not column and kind in PEEWEE_KEYS:
+                column = (
+                    field_name if field_name.endswith("_id") else f"{field_name}_id"
+                )
+            primary = kind in PEEWEE_PRIMARY or (
+                keywords.get("primary_key") is not None
+                and _text(keywords["primary_key"], content) == "True"
+            )
+            fields.append((field_name, column or field_name, primary))
+        models.append(
+            PeeweeModel(
+                file,
+                _innermost(definitions, file, name_node),
+                _text(name_node, content),
+                tuple(bases),
+                tuple(meta),
+                tuple(fields),
+                name_node.start_point.row + 1,
+                name_node.start_point.column,
+            )
+        )
+
+    model_of, instance_model = _model_receivers(root, content)
+
+    def caller(node):
+        return _innermost(definitions, file, node)
+
+    def root_of(call):
+        """The receiver a call chain starts at (``User`` of
+        ``User.select().join(Team)``)."""
+        node = call
+        while node is not None and node.type == "call":
+            function = node.child_by_field_name("function")
+            if function is None or function.type != "attribute":
+                return None
+            node = function.child_by_field_name("object")
+        return node
+
+    uses = []
+    for call in _descendants(root, "call"):
+        function = call.child_by_field_name("function")
+        if function is None or function.type != "attribute":
+            continue
+        receiver = function.child_by_field_name("object")
+        where = function.child_by_field_name("attribute")
+        method = _text(where, content)
+        line, column = where.start_point.row + 1, where.start_point.column
+        if method in ("save", "delete_instance"):
+            model = instance_model(receiver)
+            if model is not None:
+                uses.append(
+                    PeeweeUse(file, caller(call), model, False, True, line, column)
+                )
+                continue
+        if method in PEEWEE_MODEL_ARGUMENTS:
+            start = model_of(root_of(call))
+            arguments = call.child_by_field_name("arguments")
+            for argument in arguments.named_children if arguments else ():
+                model = model_of(argument)
+                if start and model and argument.type == "identifier":
+                    uses.append(
+                        PeeweeUse(
+                            file,
+                            caller(call),
+                            model,
+                            True,
+                            False,
+                            argument.start_point.row + 1,
+                            argument.start_point.column,
+                            through=start,
+                        )
+                    )
+        model = model_of(receiver)
+        if model is None or receiver.type == "call":
+            continue
+        if method not in PEEWEE_READS | PEEWEE_WRITES | PEEWEE_READ_WRITES:
+            continue
+        writes = method in PEEWEE_WRITES | PEEWEE_READ_WRITES
+        reads = method not in PEEWEE_WRITES
+        uses.append(PeeweeUse(file, caller(call), model, reads, writes, line, column))
+        for key, value in _keyword_arguments(call, content).items():
+            if key == "defaults" or not (
+                method in PEEWEE_KEY_READS or method in PEEWEE_KEY_WRITES
+            ):
+                continue
+            uses.append(
+                PeeweeUse(
+                    file,
+                    caller(call),
+                    model,
+                    method in PEEWEE_KEY_READS,
+                    method in PEEWEE_KEY_WRITES,
+                    value.start_point.row + 1,
+                    value.start_point.column,
+                    field=key.split("__")[0],
+                )
+            )
+    # Model.field read wherever it is written; a key of a dict given to an
+    # update, insert or replace is written.
+    for node in _descendants(root, "attribute"):
+        receiver = node.child_by_field_name("object")
+        attribute = node.child_by_field_name("attribute")
+        parent = node.parent
+        if (
+            receiver is None
+            or receiver.type != "identifier"
+            or attribute is None
+            or (
+                parent is not None
+                and parent.type == "call"
+                and parent.child_by_field_name("function") == node
+            )
+        ):
+            continue
+        model = model_of(receiver)
+        if model is None:
+            continue
+        writes = False
+        if (
+            parent is not None
+            and parent.type == "pair"
+            and parent.child_by_field_name("key") == node
+        ):
+            call = parent.parent
+            while call is not None and call.type in ("dictionary", "argument_list"):
+                call = call.parent
+            function = (
+                call.child_by_field_name("function") if call is not None else None
+            )
+            writes = (
+                call is not None
+                and call.type == "call"
+                and function is not None
+                and function.type == "attribute"
+                and _text(function.child_by_field_name("attribute"), content)
+                in PEEWEE_KEY_WRITES | {"insert_many", "replace_many"}
+            )
+        uses.append(
+            PeeweeUse(
+                file,
+                caller(node),
+                model,
+                not writes,
+                writes,
+                attribute.start_point.row + 1,
+                attribute.start_point.column,
+                field=_text(attribute, content),
+            )
+        )
+    return models, uses
+
+
+def peewee_table_name(name, legacy=True):
+    """peewee's default table name of a model class: the lower-cased name
+    with runs of non-word characters made ``_`` (legacy_table_names), else
+    its snake case (make_snake_case)."""
+    if legacy:
+        return re.sub(r"[^\w]+", "_", name.lower())
+    name = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", name)
+    return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).lower()
 
 
 def extract_python_sql(tree, content, file, definitions):
