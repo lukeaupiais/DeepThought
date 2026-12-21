@@ -5000,7 +5000,8 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 	}
 	// "return": a library-typed variable a module function returns (a
 	// router it builds), so a router mounted from the call's result is
-	// that variable.
+	// that variable; or the call whose library-typed result it returns (a
+	// query it starts).
 	for _, decl := range file.Decls {
 		fd, ok := decl.(*ast.FuncDecl)
 		if !ok || fd.Body == nil {
@@ -5019,7 +5020,9 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 				if len(n.Results) == 0 || library(info.TypeOf(n.Results[0])) == nil {
 					return true
 				}
-				if _, ok := ast.Unparen(n.Results[0]).(*ast.Ident); !ok {
+				switch ast.Unparen(n.Results[0]).(type) {
+				case *ast.Ident, *ast.CallExpr:
+				default:
 					return true
 				}
 				if r := reference(n.Results[0]); r != "" {
@@ -5386,6 +5389,19 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		call, ok := node.(*ast.CallExpr)
 		if !ok {
 			return true
+		}
+		// "held_call": a call of a module function (by name, not on a
+		// receiver) whose first result is library-typed, so the value a
+		// function returns (a query it starts) reaches the call's result.
+		if id, isIdent := ast.Unparen(call.Fun).(*ast.Ident); isIdent {
+			if fn, _ := info.Uses[id].(*types.Func); fn != nil {
+				results := fn.Type().(*types.Signature).Results()
+				if callee := functionRef(fn); callee != "" && results.Len() > 0 && library(results.At(0).Type()) != nil {
+					out := fact{Kind: "held_call", Callee: callee, Self: reference(call), Assigned: assigned[call]}
+					out.File, out.Line, out.Column = where(call.Pos())
+					emit(out)
+				}
+			}
 		}
 		// A call of the module's own environment helper
 		// (mustMapEnv(&addr, "CART_ADDR")): the variable's name, at the

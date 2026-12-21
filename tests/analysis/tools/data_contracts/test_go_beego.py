@@ -1,5 +1,6 @@
 """beego ORM: the models its methods are given map to their tables and
-columns, and its queries read and write them."""
+columns, and its queries read and write them, through chains, variables
+and helpers' returns."""
 
 import asyncio
 import importlib.util
@@ -21,9 +22,9 @@ ORM = "github.com/beego/beego/v2/client/orm"
 FILES = {
     "go.mod": "module example.com/app\n\ngo 1.21\n\n"
     "require github.com/beego/beego/v2 v2.0.0\n\n"
-    "replace github.com/beego/beego/v2 => ./fakebeego\n",
-    "fakebeego/go.mod": "module github.com/beego/beego/v2\n\ngo 1.21\n",
-    "fakebeego/client/orm/orm.go": """package orm
+    "replace github.com/beego/beego/v2 => ../fakebeego\n",
+    "../fakebeego/go.mod": "module github.com/beego/beego/v2\n\ngo 1.21\n",
+    "../fakebeego/client/orm/orm.go": """package orm
 
 type Params map[string]interface{}
 
@@ -32,6 +33,7 @@ type QuerySeter interface {
 	OrderBy(...string) QuerySeter
 	One(interface{}, ...string) error
 	Update(Params) (int64, error)
+	Delete() (int64, error)
 }
 
 type Ormer interface {
@@ -99,6 +101,17 @@ func AddTeam(t *models.Team) error {{
 	return err
 }}
 
+func base() orm.QuerySeter {{
+	return orm.NewOrm().QueryTable(new(models.UserProfile))
+}}
+
+func Purge(name string) error {{
+	qs := base()
+	qs = qs.Filter("full_name", name)
+	_, err := qs.Delete()
+	return err
+}}
+
 func Retag() error {{
 	_, err := orm.NewOrm().QueryTable("tag").Filter("id", 1).Update(orm.Params{{"id": 2}})
 	return err
@@ -123,9 +136,11 @@ class NamingTests(unittest.TestCase):
 class BeegoTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        with tempfile.TemporaryDirectory() as directory:
+        # beego is a library outside the repository, as in a module cache.
+        with tempfile.TemporaryDirectory() as parent:
+            directory = Path(parent) / "app"
             for name, text in FILES.items():
-                path = Path(directory) / name
+                path = directory / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text, encoding="utf-8")
             cls.output = asyncio.run(
@@ -170,7 +185,9 @@ class BeegoTests(unittest.TestCase):
             [
                 ("READS", "Find", "app_user_profile"),
                 ("READS", "Retag", "tag"),
+                ("READS", "base", "app_user_profile"),
                 ("WRITES", "AddTeam", "app_groups"),
+                ("WRITES", "Purge", "app_user_profile"),
                 ("WRITES", "Rename", "app_user_profile"),
                 ("WRITES", "Retag", "tag"),
             ],
@@ -182,6 +199,7 @@ class BeegoTests(unittest.TestCase):
             [
                 ("READS_COLUMN", "Find", "app_user_profile::column::email"),
                 ("READS_COLUMN", "Find", "app_user_profile::column::full_name"),
+                ("READS_COLUMN", "Purge", "app_user_profile::column::full_name"),
                 ("READS_COLUMN", "Retag", "tag::column::id"),
                 ("WRITES_COLUMN", "Rename", "app_user_profile::column::full_name"),
             ],
