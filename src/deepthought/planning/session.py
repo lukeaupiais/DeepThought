@@ -602,23 +602,10 @@ async def _named_seeds(tx, root, seeds, edit, repo_url, snapshot_id):
         return {i: n for i, n in seeds.items() if i in keep}, named
     kept = {ident: node for ident, node in seeds.items() if node.get("file_node")}
     if not parts:
-        # A change to a file's code is a change to some of its declarations:
-        # the step names them, so the plan (and an answer read from it)
-        # says which declarations change, not just which file.
-        there = await _file_declarations(
-            tx, _root_id(root, seeds), repo_url, snapshot_id
-        )
-        names = sorted({_part(row["node"]) for row in there} - {""})
-        if not names:
-            # A file the graph holds no declarations of (a query file, a
-            # template, a stylesheet) is changed as a whole.
-            return kept, set(kept)
-        raise UnknownParts(
-            f"{root.get('name')} is a file: name the declarations whose code "
-            "changes, parts=[...] (or the RPCs or routes it declares), or "
-            "target them (targets=[...]). It declares: "
-            + (", ".join(names) or "nothing the graph holds")
-        )
+        # A file named whole is changed as a whole: what links to the file
+        # itself is reached. Naming its declarations (parts=[...]) reaches
+        # from those instead.
+        return kept, set(kept)
     rows = await _rows(
         tx,
         _FILE_PARTS,

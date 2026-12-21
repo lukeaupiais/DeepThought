@@ -360,6 +360,40 @@ async def named(service, repo_url, snapshot_id, name):
     return exact or [r["id"] for r in rows]
 
 
+# A file named as a subject: what it declares, and the entry points above
+# its declarations, as a developer opening the file would see it.
+_FILE_DECLS = (
+    "MATCH (f:File) WHERE f.repo_url = $repo AND f.snapshot_id = $snapshot "
+    "AND (f.file_path = $name OR f.file_path ENDS WITH $slashed) "
+    "MATCH (f)-[:DEFINES]->(d) WHERE d.name IS NOT NULL AND NOT d:Value "
+    "WITH f, d, coalesce(d.line, d.start_line) AS line "
+    "RETURN f.file_path AS file, elementId(d) AS id, d.name AS name, line "
+    "ORDER BY line LIMIT 400"
+)
+
+
+async def _file_picture(service, repo_url, snapshot_id, subject):
+    rows = await _read(
+        service,
+        _FILE_DECLS,
+        repo=repo_url,
+        snapshot=snapshot_id,
+        name=subject,
+        slashed="/" + subject.lstrip("/"),
+    )
+    if not rows:
+        return [f"{subject}: nothing in the graph has this name"]
+    files = sorted({r["file"] for r in rows})
+    names = list(dict.fromkeys(r["name"] for r in rows))
+    more = f" +{len(names) - 8}" if len(names) > 8 else ""
+    out = [", ".join(files), f"  declares {len(names)}: {', '.join(names[:8])}{more}"]
+    serving = await entries(service, [r["id"] for r in rows])
+    served = sorted({c for cs in serving.values() for c in cs})
+    if served:
+        out.append(f"  entry points above it  {fold(served)}")
+    return out
+
+
 async def entries(service, ids):
     """``{element id: [contract names]}``: the entry points above each."""
     ids = sorted(i for i in ids if i)
@@ -377,7 +411,7 @@ async def picture(service, repo_url, snapshot_id, subjects, lookup):
         ids = await lookup(subject)
         lines.append("")
         if not ids:
-            lines.append(f"{subject}: nothing in the graph has this name")
+            lines += await _file_picture(service, repo_url, snapshot_id, subject)
             continue
         lines.append(subject)
         lines += await _holds(service, ids)
@@ -1349,9 +1383,13 @@ async def render(
     # to one call says what that call changed.
     out = [f"GOAL  {plan.get('title') or ''}"] if whole else []
     out += recorded(reply)
-    if not whole and not (reply or {}).get("recorded") and (reply or {}).get("says"):
-        out.append(f"DONE  {_short_why(str(reply['says']), 300)}")
     refused = refusals(reply)
+    says = str((reply or {}).get("says") or "")
+    # A call that only named places not open says so once, as refused.
+    if refused and not re.sub(r"(?:\S+: )?Nothing recorded\.\s*", "", says).strip():
+        says = ""
+    if not whole and not (reply or {}).get("recorded") and says:
+        out.append(f"DONE  {_short_why(says, 300)}")
     out += refused
     if not steps:
         return out
@@ -1369,6 +1407,11 @@ async def render(
     ]
     for ident, s in steps.items():
         if delta and ident not in new_ids:
+            continue
+        if ident not in new_ids:
+            # The whole view: a step made earlier is one short line.
+            text = _step_line(s)
+            out.append(f"  {ident}  " + (text if len(text) <= 120 else text[:119] + "…"))
             continue
         out.append(f"  {ident}  {_step_line(s)}")
         if ident in step_nodes and ident in new_ids:
@@ -1469,7 +1512,7 @@ async def render(
         items = [x for x in items if x[3].get("group") not in folded or x[3].get("tier") != "grouped"]
         for place, why, node, row in items[:most]:
             tag = (
-                "  (counted as changing: a suggested edit, no step needed)"
+                "  (changes with the step)"
                 if row.get("auto") == "suggested"
                 else ""
             )
