@@ -204,6 +204,9 @@ class _Context:
         # Python and Express: {router name: full prefixes} of the file's
         # mounted routers.
         self.mounts = {}
+        # What the apps and routers a router is mounted on run before its
+        # routes (``_mount_middleware``), by router name.
+        self.mount_middleware = {}
         # {(function, parameter): {(framework, prefixes)}} of the file.
         self.parameter_routers = {}
         # Python: {name: (module, constructor)} of routers the index types
@@ -2422,6 +2425,16 @@ def express_routers(tree, content, is_router=None, is_mount=None, externals=None
                         else "<in place>",
                         [base + p for p in prefixes],
                         children,
+                        # Each argument, in order: (what child_of makes of
+                        # it, the name it is written as), for the middleware
+                        # the use applies; the line of the use; whether it
+                        # has a path.
+                        tuple(
+                            (child_of(n), written_name(n, content, called=True))
+                            for n in rest
+                        ),
+                        node.start_point.row + 1,
+                        rest is not positional,
                     )
                 )
     routers = {
@@ -2572,7 +2585,9 @@ def script_reexports(tree, content):
     return named, stars
 
 
-def compose_express_prefixes(found, resolve, define=None, reexports=None):
+def compose_express_prefixes(
+    found, resolve, define=None, reexports=None, middleware=None
+):
     """Full prefixes of Express routers mounted with ``use``.
 
     ``found`` maps each script file to its ``express_routers`` result and
@@ -2588,7 +2603,8 @@ def compose_express_prefixes(found, resolve, define=None, reexports=None):
     (``registerRoutes(router)``) is mounted at the router's prefixes as the
     function's parameter. ``reexports`` ({file: ``script_reexports``})
     follows a name a module re-exports from another to the module that
-    declares it."""
+    declares it. ``middleware``, when given, is filled with
+    ``_mount_middleware``: what runs before each mounted router's routes."""
 
     def declared(other, export, depth=0):
         """(file, export name) of the module that declares the ``export``
@@ -2655,11 +2671,11 @@ def compose_express_prefixes(found, resolve, define=None, reexports=None):
     # A name that mounts routers (a Koa or Express app, ``app.use(router)``)
     # holds them: mounting it under a path prefixes every route it holds.
     holders = {
-        file: {parent for parent, _, _ in facts[2]} for file, facts in found.items()
+        file: {parent for parent, *_ in facts[2]} for file, facts in found.items()
     }
     parents = {}
     for file, (routers, _, mounts, *_) in found.items():
-        for parent, prefixes, children in mounts:
+        for parent, prefixes, children, *_ in mounts:
             for kind, value in children:
                 child = target(file, kind, value)
                 if child is None:
@@ -2724,7 +2740,78 @@ def compose_express_prefixes(found, resolve, define=None, reexports=None):
         done[key] = found_prefixes
         return found_prefixes
 
+    if middleware is not None:
+        middleware.update(_mount_middleware(found, target, holders, parents))
     return {key: sorted(full(key, frozenset())) for key in parents}
+
+
+def _under(path, pattern):
+    """Whether a route or mount ``path`` is at or below the path a use
+    applies to (``/admin``, ``/admin/*``, ``/admin/(.*)``): a whole-segment
+    prefix of it."""
+    base = re.split(r"[*(:]", pattern, maxsplit=1)[0].rstrip("/")
+    return not base or path == base or path.startswith(base + "/")
+
+
+def _mount_middleware(found, target, holders, parents):
+    """{(file, router name): middleware written names} the apps and routers
+    a router is mounted on run before its routes: the arguments ahead of it
+    in the ``use`` call that mounts it (``app.use("/api", auth, router)``),
+    and the uses of the same parent written before that call which mount no
+    router, with no path or a path the mount is under
+    (``app.use(auth)``, ``app.use("/api", auth)``), through every parent
+    above. Each written name carries its file: (line, column, name, start,
+    end, file)."""
+    edges = defaultdict(list)
+    for file, (routers, _, mounts, *_) in found.items():
+        uses = defaultdict(list)
+        for parent, prefixes, _, given, line, with_path in mounts:
+            if all(spec is None or target(file, *spec) is None for spec, _ in given):
+                uses[parent].append(
+                    (
+                        line,
+                        prefixes if with_path else [""],
+                        [(*w, file) for _, w in given if w is not None],
+                    )
+                )
+        for parent, prefixes, _, given, line, _ in mounts:
+            before = []
+            for spec, written in given:
+                child = target(file, *spec) if spec is not None else None
+                if child is None:
+                    if written is not None:
+                        before.append((*written, file))
+                    continue
+                applied = [
+                    w
+                    for at, patterns, names in uses.get(parent, ())
+                    if at < line
+                    and any(_under(p, q) for p in prefixes for q in patterns)
+                    for w in names
+                ]
+                key = (
+                    (file, parent)
+                    if parent in routers or parent in holders[file]
+                    else None
+                )
+                edges[child].append((key, tuple(applied + before)))
+    done = {}
+
+    def run_before(key, active):
+        if key in done:
+            return done[key]
+        if key not in edges or key in active:
+            return ()
+        names = []
+        for parent, own in edges[key]:
+            outer = run_before(parent, active | {key}) if parent is not None else ()
+            for name in (*outer, *own):
+                if name not in names:
+                    names.append(name)
+        done[key] = tuple(names)
+        return done[key]
+
+    return {key: names for key in parents if (names := run_before(key, frozenset()))}
 
 
 class OpenapiFetchBase(str):
@@ -3218,10 +3305,19 @@ def _typed_script_route(
         if named.type == "identifier"
         else text(named, content)
     )
+    written_paths = list(context.paths(path_node) if paths is None else paths)
     middleware = (
-        run_before(node, mounted, own, handler) if run_before is not None else ()
+        run_before(
+            node,
+            mounted,
+            own,
+            handler,
+            [_express_path(_own_prefix(context, owner) + p) for p in written_paths],
+        )
+        if run_before is not None
+        else ()
     )
-    for written in context.paths(path_node) if paths is None else paths:
+    for written in written_paths:
         if (
             framework == "koa-router"
             and written
@@ -3413,8 +3509,8 @@ def extract_javascript(context, nest=None, axios_imports=None):
         return written
 
     # The middleware each app or router's use calls add, by router: (line,
-    # declarations). A use with a path first applies under that path only
-    # and is left out.
+    # path patterns, declarations). A use with a path first applies under
+    # that path only.
     used = defaultdict(list)
     if b".use(" in content:
         for node in _walk(root):
@@ -3431,22 +3527,33 @@ def extract_javascript(context, nest=None, axios_imports=None):
             ):
                 continue
             given = [c for c in arguments.named_children if c.type != "comment"]
-            if not given or given[0].type in ("string", "template_string"):
-                continue
+            patterns = [""]
+            if given and given[0].type in ("string", "template_string"):
+                patterns = list(context.paths(given[0])) or [None]
+                given = given[1:]
             ids = [i for i in map(middleware_of, given) if i is not None]
-            if ids:
+            if ids and None not in patterns:
                 key = router_key(
                     context.folder, function.child_by_field_name("object"), content
                 )
-                used[key].append((node.start_point.row + 1, ids))
+                used[key].append((node.start_point.row + 1, patterns, ids))
 
-    def run_before(node, mounted, own, handler):
-        """What runs before a route's handler: the route's own middleware
-        arguments and its router's use calls written before it."""
+    def run_before(node, mounted, own, handler, paths=("",)):
+        """What runs before a route's handler: what the apps and routers its
+        router is mounted on run first, the route's own middleware arguments
+        and its router's use calls written before it, with no path or a
+        path the route's (``paths``, as declared on the router) is under."""
         line = node.start_point.row + 1
-        found = [i for i in map(middleware_of, own) if i is not None] + [
-            i for at, ids in used.get(mounted, ()) if at < line for i in ids
-        ]
+        found = (
+            list(context.mount_middleware.get(mounted, ()))
+            + [i for i in map(middleware_of, own) if i is not None]
+            + [
+                i
+                for at, patterns, ids in used.get(mounted, ())
+                if at < line and any(_under(p, q) for p in paths for q in patterns)
+                for i in ids
+            ]
+        )
         return [i for n, i in enumerate(found) if i != handler and i not in found[:n]]
 
     def express_route(node, owner, methods, positional):
@@ -3459,7 +3566,13 @@ def extract_javascript(context, nest=None, axios_imports=None):
             else None
         )
         mounted = router_key(context.folder, owner, content)
-        middleware = run_before(node, mounted, positional[1:-1], handler)
+        middleware = run_before(
+            node,
+            mounted,
+            positional[1:-1],
+            handler,
+            [_express_path(p) for p in context.paths(positional[0])],
+        )
         for declared in context.paths(positional[0]):
             for prefix in context.mounts.get(mounted, [""]):
                 path, base_unknown = _express_path(prefix + declared), False
@@ -4875,6 +4988,7 @@ def extract_web(
     externals=None,
     calls_of=None,
     mounts=None,
+    mount_middleware=None,
     parameter_routers=None,
     axios_imported=None,
     go_routes=None,
@@ -4934,6 +5048,7 @@ def extract_web(
     )
     context.calls_of = calls_of
     context.mounts = mounts or {}
+    context.mount_middleware = mount_middleware or {}
     context.parameter_routers = parameter_routers or {}
     context.python_router_of = python_router_of
     context.typed_routers = typed_routers or {}
