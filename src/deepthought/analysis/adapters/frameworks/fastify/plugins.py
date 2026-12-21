@@ -24,10 +24,17 @@ is false, a module's literal ``autoPrefix`` export in its place, and
 (``path.join(__dirname, ...)`` and ``import.meta.dirname`` with literal
 parts are read) loads nothing. An options value that is not a literal
 prefix leaves the base unknown.
+
+A module that ``fastify-cli`` starts (``fastify start [flags] app.js`` in
+a package.json script) exports the application's root plugin: the CLI
+registers that export on the instance it creates, so its routes take no
+prefix.
 """
 
+import json
 import posixpath
 import re
+import shlex
 
 from deepthought.analysis.tools.service_contracts.values.folding import text
 from deepthought.analysis.tools.service_contracts.routes.http import PLACEHOLDER
@@ -60,6 +67,80 @@ _FUNCTIONS = (
 )
 _ROUNDS = 12
 _DEFERRED = object()
+# fastify-cli flags that take the next token as their value and may name
+# a script (preloaded modules), not the application.
+_CLI_MODULE_FLAGS = ("-r", "--require", "-i", "--import")
+
+
+def cli_entries(root, files):
+    """The repository files ``fastify start`` runs as the application, read
+    from the scripts of the package.json files above ``files``."""
+    if root is None:
+        return []
+    known = set(files)
+    folders = set()
+    for file in files:
+        folder = file.rpartition("/")[0] if "/" in file else ""
+        while True:
+            folders.add(folder)
+            if not folder:
+                break
+            folder = folder.rpartition("/")[0] if "/" in folder else ""
+    found = []
+    for folder in sorted(folders):
+        manifest = root / folder / "package.json" if folder else root / "package.json"
+        if not manifest.is_file():
+            continue
+        try:
+            scripts = json.loads(manifest.read_text(encoding="utf-8")).get("scripts")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if not isinstance(scripts, dict):
+            continue
+        for command in scripts.values():
+            if not isinstance(command, str) or "fastify" not in command:
+                continue
+            for name in _started(command):
+                path = posixpath.normpath(posixpath.join(folder, name))
+                for candidate in (
+                    path,
+                    *(path + e for e in (".js", ".ts", ".mjs", ".cjs")),
+                ):
+                    if candidate in known:
+                        found.append(candidate)
+                        break
+    return sorted(set(found))
+
+
+def _started(command):
+    """The application files a script's ``fastify start`` commands name."""
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return []
+    names = []
+    for at, token in enumerate(tokens):
+        if not (
+            token == "start"
+            and at > 0
+            and posixpath.basename(tokens[at - 1]) in ("fastify", "fastify-cli")
+        ):
+            continue
+        skip = False
+        for argument in tokens[at + 1 :]:
+            if argument in ("&&", "||", ";", "|", "&"):
+                break
+            if skip:
+                skip = False
+                continue
+            if argument in _CLI_MODULE_FLAGS:
+                skip = True
+                continue
+            if argument.startswith("-") or "=" in argument:
+                continue
+            if _SCRIPT.search(argument) or "." not in posixpath.basename(argument):
+                names.append(argument)
+    return names
 
 
 def _walk(node):
@@ -130,6 +211,8 @@ class _Module:
         self.file, self.content, self.tree = file, content, tree
         self.bindings = {}
         self.imports = {}
+        # {local name: (module specifier, exported name)} of named imports.
+        self.named = {}
         for statement in tree.root_node.named_children:
             node = statement
             if node.type == "export_statement":
@@ -157,6 +240,13 @@ class _Module:
                 for child in clause.named_children if clause else ():
                     if child.type == "identifier" and source is not None:
                         self.imports[text(child, content)] = source
+                    elif child.type == "named_imports" and source is not None:
+                        for specifier in child.named_children:
+                            name = specifier.child_by_field_name("name")
+                            alias = specifier.child_by_field_name("alias")
+                            if name is not None:
+                                local = text(alias or name, content)
+                                self.named[local] = (source, text(name, content))
 
     def module_of(self, name):
         """The module specifier a name is the default import or the
@@ -231,7 +321,7 @@ class FastifyPlugins:
     """The plugin functions of the repository's scripts and the prefixes
     each runs under; ``route_of(file, call, member)`` reads a route call."""
 
-    def __init__(self, sources, references, resolve_module):
+    def __init__(self, sources, references, resolve_module, root=None):
         self.references = references
         self.resolve_module = resolve_module
         self.modules = {}
@@ -244,6 +334,11 @@ class FastifyPlugins:
         self.unread = []
         self.calls = []
         self._final = True
+        for file in cli_entries(root, self.files):
+            module = self.modules[file]
+            plugin = self._plugin(module, module.export(), 0)
+            if plugin is not None:
+                self._add(plugin[0], {""})
         candidates = [
             m
             for m in self.modules.values()
@@ -529,18 +624,44 @@ class FastifyPlugins:
     # -- autoload ---------------------------------------------------------
 
     def _directory(self, module, node):
-        """The repository directory a ``dir`` option names, or None."""
+        """The repository directory a ``dir`` option names, or None: a
+        join or resolve of the module's directory (``__dirname``,
+        ``import.meta.dirname``, or ``import.meta.url`` given to desm's
+        ``join``, which takes a module URL) and literal parts, or
+        ``fileURLToPath(new URL(literal, import.meta.url))``."""
         if node is None or node.type != "call_expression":
             return None
         callee = text(node.child_by_field_name("function"), module.content)
-        if callee not in ("path.join", "join", "path.resolve", "resolve"):
-            return None
         arguments = _arguments(node)
-        if not arguments:
+        if callee == "fileURLToPath" and len(arguments) == 1:
+            url = arguments[0]
+            given = _arguments(url) if url.type == "new_expression" else []
+            constructor = url.child_by_field_name("constructor")
+            if (
+                constructor is None
+                or text(constructor, module.content) != "URL"
+                or len(given) != 2
+                or text(given[1], module.content) != "import.meta.url"
+            ):
+                return None
+            literal = _string(given[0], module.content)
+            if literal is None:
+                return None
+            arguments = [None, given[0]]
+        elif not arguments or callee not in (
+            "path.join",
+            "join",
+            "path.resolve",
+            "resolve",
+        ):
             return None
-        first = text(arguments[0], module.content)
-        if first not in ("__dirname", "import.meta.dirname"):
-            return None
+        else:
+            first = text(arguments[0], module.content)
+            desm = module.named.get(callee) == ("desm", "join")
+            if first not in ("__dirname", "import.meta.dirname") and not (
+                desm and first == "import.meta.url"
+            ):
+                return None
         parts = [module.file.rpartition("/")[0]]
         for argument in arguments[1:]:
             literal = _string(argument, module.content)
