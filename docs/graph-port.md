@@ -9619,6 +9619,15 @@ Huey, untuned: Hawkeye links 3 of its 5 tasks (2 are periodic, which nothing
 enqueues) through 3 calls and a `schedule`; filewizard links 8 tasks through
 19 calls; brightsky links its `process` task.
 
+A job method called on a parameter (`task.apply_async(...)` inside
+`def enqueue(task, ...)`, or inside a closure there) publishes the jobs the
+callers pass for that parameter: the call sites come from the SCIP index,
+each argument that resolves to a job of a library with that method is
+enqueued there (`argument_from` names the caller's line), and an argument that
+is itself a parameter is followed up to three helpers out. Untuned: ocpdb
+(`celery_helper.delay(task, ...)`) 0 to 2 publishes, goatza-backend
+(`enqueue` to a closure to `_dispatch` to `apply_async`) 28 to 56.
+
 Celery beat, the scheduler Celery ships, enqueues the tasks of its schedule
 by name, so each entry of the `beat_schedule` setting publishes, broker
 `celery`, the task its `task` names (client `celery-beat`, rule

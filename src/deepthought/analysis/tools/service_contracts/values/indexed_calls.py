@@ -375,6 +375,39 @@ class IndexedCalls:
         self._found[key] = self._calls(file, function, depth)
         return self._found[key]
 
+    def argument_nodes(self, file, function, index):
+        """[(calling file, argument node, "file:line")] of what each call of
+        the Python function node ``function`` of ``file`` that the index
+        resolves passes to its parameter at ``index`` (positionally or by
+        keyword); the node itself, for what the index says it names."""
+        if (
+            self.language != "python"
+            or self.indexed is None
+            or file not in self.sources
+        ):
+            return []
+        content = self.sources[file][1]
+        offset = _receiver_offset(function, content)
+        parameters = python_parameters(function, content)
+        index_of = {p[0]: i for i, p in enumerate(parameters) if p is not None}
+        name = function.child_by_field_name("name")
+        if offset is None or name is None:
+            return []
+        site = (file, name.start_point.row + 1, name.start_point.column)
+        found = []
+        for caller, call, resolved in self._callers(text(name, content), site):
+            if not resolved or (caller in self.tests and file not in self.tests):
+                continue
+            through = (
+                call.child_by_field_name("function").type == "attribute" and offset == 1
+            )
+            arguments = self._arguments(call, caller, index_of, 1 if through else 0)
+            if arguments and arguments.get(index) is not None:
+                found.append(
+                    (caller, arguments[index], f"{caller}:{call.start_point.row + 1}")
+                )
+        return found
+
     def _calls(self, file, function, depth):
         if function.type == "class_definition" or function.type in _JS_CLASSES:
             return self._subclass_values(file, function)

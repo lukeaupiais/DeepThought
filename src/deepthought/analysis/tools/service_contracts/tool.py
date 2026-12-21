@@ -9258,6 +9258,9 @@ class ServiceContractTool(AnalysisTool):
                             indexed_calls["python"].calls, c.file
                         ),
                         beat=beat,
+                        arguments_of=functools.partial(
+                            indexed_calls["python"].argument_nodes, c.file
+                        ),
                     )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])

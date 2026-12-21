@@ -74,6 +74,11 @@ defined (``dotted_jobs``).
 An enqueue whose name is a parameter of the function around it (a helper
 every caller passes the job's name to) takes the name each call passes, as
 the scip-python index resolves the calls (``indexed_calls``).
+Likewise a job method called on a parameter of the function around it (a
+helper wrapping the enqueue, ``def delay(task, *args): return
+task.delay(*args)``) enqueues each job the calls of the function pass for
+that parameter, when the index resolves the argument to a job of a library
+with that method.
 
 Which call is a library's decorator or method, and which function a job
 reference names, is the scip-python index's answer (the symbol at the
@@ -87,7 +92,7 @@ import functools
 import re
 
 from deepthought.analysis.engine.reuse.file_facts import nodes_of
-from ..values.folding import PLACEHOLDER, Folder
+from ..values.folding import PLACEHOLDER, Folder, python_parameters, text
 
 # The decorators declaring a job: (library, symbol pattern, name keyword or
 # None, whether the default name is the function's dotted path; "module"
@@ -583,12 +588,15 @@ def endpoints(
     definitions,
     calls_of=None,
     beat=BEAT_SETTINGS,
+    arguments_of=None,
 ):
     """(MessageEndpoints, MessageUnreads) of one Python file: a consume site
     at each job it declares, and a publish site at each call enqueueing a job
     of ``jobs`` (``declared_jobs`` of every file) or naming one. A name built
     from parameters of the function around the call takes what each call of
-    the function passes (``calls_of(function node)``)."""
+    the function passes (``calls_of(function node)``); a job method called
+    on a parameter takes the jobs the calls pass for it (``arguments_of
+    (function node, parameter index)``)."""
     from ..brokers.messaging import MessageUnread, _Sites
 
     sites = _Sites(tree, content, repository_id, file, definitions)
@@ -684,6 +692,26 @@ def endpoints(
                 published = _enqueued(
                     file, node, method, method_node, indexed.symbols, jobs, folder
                 )
+            if published is None and arguments_of is not None:
+                handed = _handed_jobs(
+                    callee.child_by_field_name("object"),
+                    method,
+                    content,
+                    indexed,
+                    jobs,
+                    arguments_of,
+                )
+                if handed:
+                    for library, job, where in handed:
+                        sites.add(
+                            node,
+                            "publish",
+                            library,
+                            job,
+                            library,
+                            argument_from=[where],
+                        )
+                    continue
             if published is None and method in JOB_METHODS["taskiq"]:
                 # A taskiq task's method on a task the index cannot name (a
                 # parameter, a task taken from a collection): an enqueue
@@ -718,6 +746,80 @@ def endpoints(
             continue
         sites.add(node, "publish", library, job, library)
     return sites.endpoints, sites.unread
+
+
+def _handed_jobs(owner, method, content, indexed, jobs, arguments_of, depth=0):
+    """[(library, job, "file:line")] of the jobs the calls of the function
+    around ``owner.method(...)`` pass for ``owner``, one of its parameters
+    (or of an enclosing function's, read by a closure),
+    where the job's library has ``method``; an argument that is in turn a
+    parameter of the calling function takes what its calls pass, up to
+    ``_HANDED_DEPTH`` functions out. [] when ``owner`` is not a parameter or
+    no call passes such a job."""
+    if not any(method in methods for methods in JOB_METHODS.values()):
+        return []
+    found = []
+    for caller, argument, where in _handed_arguments(owner, arguments_of):
+        named = _named(argument)
+        for symbol in () if named is None else _at(indexed.symbols, caller, named):
+            library, job = jobs.get(symbol, (None, None))
+            if (
+                library is not None
+                and job is not None
+                and method in JOB_METHODS[library]
+            ):
+                found.append((library, job, where))
+                break
+        else:
+            if depth < _HANDED_DEPTH:
+                found.extend(
+                    _handed_jobs(
+                        argument,
+                        method,
+                        content,
+                        indexed,
+                        jobs,
+                        _caller_arguments(arguments_of, caller),
+                        depth + 1,
+                    )
+                )
+    return found
+
+
+_HANDED_DEPTH = 3
+
+
+def _caller_arguments(arguments_of, caller):
+    """``arguments_of`` for the functions of ``caller``'s file."""
+    by_file = getattr(arguments_of, "func", None)
+    if by_file is None:
+        return arguments_of
+    return functools.partial(by_file, caller)
+
+
+def _handed_arguments(owner, arguments_of):
+    """What the calls of the function around the name ``owner`` pass for
+    it, when it is one of the function's parameters, or one of an enclosing
+    function's that a nested function (a closure) reads; else []."""
+    if owner is None or owner.type != "identifier":
+        return []
+    root = owner
+    while root.parent is not None:
+        root = root.parent
+    content = root.text
+    name = text(owner, content)
+    function = owner.parent
+    while function is not None:
+        if function.type == "function_definition":
+            parameters = python_parameters(function, content)
+            index = next(
+                (i for i, p in enumerate(parameters) if p is not None and p[0] == name),
+                None,
+            )
+            if index is not None:
+                return arguments_of(function, index)
+        function = function.parent
+    return []
 
 
 def _function_job(file, given, symbols, folder):
