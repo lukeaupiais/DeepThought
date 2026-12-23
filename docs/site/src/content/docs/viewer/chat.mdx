@@ -1,0 +1,66 @@
+---
+title: Beside the chat
+description: While an agent plans a change, the live map in the app's browser pane shows what it looks at, what the plan changes and what is still open, and ticks each part off as the code is written.
+tableOfContents: false
+sidebar:
+  order: 5
+---
+
+import '../../../styles/design-document.css';
+import { CodeBeside } from '../../../components/viewer';
+import liveChat from '../../../assets/viewer/live-chat.png';
+
+An agent that plans with DeepThought works in tool calls you would otherwise
+have to read. The plugin shows them on one map of the system instead, in the
+browser pane beside the chat: in the Code tab of the Claude desktop app, in
+Codex in the ChatGPT desktop app, or in any browser.
+
+[Install the plugin](https://github.com/lukeaupiais/deepthought/tree/main/plugin),
+open the folder you work in and ask the agent to plan a change. Its first
+reply holds the map's address, `http://localhost:8790/?live`; the agent opens
+it in the pane, or you click it.
+
+<CodeBeside image={liveChat} alt="The live map titled 'Let an item be on sale at a lower price until a date', with a red '2 open'. The items table is blue with 'sale price and end date', worker is blue, web and catalog are red with '1 open' each, and the Kafka topic price-changed is grey. The line below the map reads 'Plans page.ts:4'.">
+
+```json title="What the agent asked for"
+{
+  "steps": [
+    {"op": "modify", "target": "items", "note": "sale price and end date"},
+    {"op": "change_behaviour", "target": "catalog/main.go:22", "note": "read the sale price"},
+    {"op": "change_behaviour", "target": "worker/reprice.py:10", "note": "keep the sale below the price"}
+  ]
+}
+```
+
+<Fragment slot="caption">
+Four calls into a plan for the
+[example system](/viewer/overview/#the-example-system). The line at the
+bottom is the agent's latest step, and the orange outline is the part it is
+about.
+</Fragment>
+
+</CodeBeside>
+
+## Reading the map
+
+| On the map | Meaning |
+| --- | --- |
+| Blue | The plan changes it; the words are the agent's own |
+| Red | Something in it is still open |
+| Grey | The plan does not touch it |
+| Dashed green | The plan adds it |
+| Orange pill | A decision, with dotted lines to the parts it is about |
+| Green with a tick | Every planned change in it is written |
+
+Click a part for its changes, its open places and its flows. The number of
+open places is the one the plan's own report counts.
+
+Ticks come from the folder's uncommitted changes and commits since the
+indexed one, read every second or two while the map is open. A tick says the
+planned code was edited, not that the edit is right: that is what
+`checkPlanImplementation` is for.
+
+The page is served on this computer only, by the server the agent talks to,
+and ends with the chat. A second chat gets the next free port. A system of
+more than 40 parts is cut to those around the plan, and the map says how many
+it left out.

@@ -4398,6 +4398,23 @@ def _open(reached, decided):
     }
 
 
+def _listed_open(reached, decided):
+    """The open places a report counts and lists, in file order: each piece
+    of code once, without tests and without a step's own code."""
+    out, seen = OrderedDict(), set()
+    for anchor, row in sorted(
+        _open(reached, decided).items(),
+        key=lambda kv: (kv[1]["place"].file, kv[1]["place"].line or 0),
+    ):
+        place = row["place"]
+        code = (place.file, fmt.short_name(place.name) or place.name)
+        if place.test or row["kind"] == "step" or code in seen:
+            continue
+        seen.add(code)
+        out[anchor] = row
+    return out
+
+
 def _runs_only(row):
     """Whether a reached place is a test or generated code."""
     return bool(row["place"].test or row["place"].generated)
@@ -8766,9 +8783,11 @@ async def export_plan(service, plan, branch="draft", *, diff=None, own_edits=Fal
     record = await _load(service, plan, branch)
     await _refresh_holds(record)
     reached = _reached(record)
+    decided = _decisions(record)
+    # Read as the report reads it, so both say the same number.
+    listed = _listed_open(reached, decided)
     await _packages(record, reached)
     await _only(record, reached)
-    decided = _decisions(record)
     places = []
     for anchor, row in sorted(reached.items()):
         d = decided.get(anchor)
@@ -8795,6 +8814,8 @@ async def export_plan(service, plan, branch="draft", *, diff=None, own_edits=Fal
                 ),
                 "reason": (d or {}).get("reason", ""),
                 "decided": bool(d),
+                # Whether the report still lists it as open (``_listed_open``).
+                "open": anchor in listed,
                 "auto": row["auto"],
                 "steps": sorted(row["steps"]),
                 "uses": sorted(row.get("packages") or ()),
@@ -9734,20 +9755,12 @@ async def report_text(service, plan_id, *, everything=False):
         if not everything and len(text) > 120:
             text = text[:119] + "…"
         lines.append(f"  {ident}  {text}")
-    open_ = _open(reached, decided)
     # Open places grouped by what reaches them: one line per reason (the
     # callers of one changed function are one line), its places named.
-    groups, seen, folded = OrderedDict(), set(), {}
-    for anchor, row in sorted(
-        open_.items(), key=lambda kv: (kv[1]["place"].file, kv[1]["place"].line or 0)
-    ):
+    groups, folded = OrderedDict(), {}
+    for row in _listed_open(reached, decided).values():
         place = row["place"]
-        if place.test or row["kind"] == "step":
-            continue
         name = fmt.short_name(place.name) or place.name
-        if (place.file, name) in seen:
-            continue
-        seen.add((place.file, name))
         why = rounds._plain(row.get("why") or place.mechanism or "")
         why = re.sub(
             r"shares data, a contract or an interface with \(via ([^)]*)\)",

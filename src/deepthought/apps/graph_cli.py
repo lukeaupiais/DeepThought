@@ -1,8 +1,9 @@
 """CLI adapter for the original engine's graph write and context/query services.
 
 No extraction or query logic is implemented here; both remain in their owning
-AnalysisTool, WriteCoordinator and GraphQueryService. Credentials are environment
-configuration and are never accepted as command-line arguments or emitted.
+AnalysisTool, WriteCoordinator and GraphQueryService. Credentials come from the
+environment or the settings file and are never accepted as command-line
+arguments or emitted.
 """
 
 import argparse
@@ -25,17 +26,45 @@ logger = logging.getLogger(__name__)
 DEFAULT_TOOLS = ("tree-sitter", "components", "service-contracts", "data-contracts")
 
 
+def settings_file():
+    """Where a desktop app's servers find the database when the app was not
+    started from a shell that sets it: ``NAME=value`` lines."""
+    folder = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    return Path(folder) / "deepthought" / "env"
+
+
+def _setting(name, kept, default=None):
+    return os.environ.get(name) or kept.get(name) or default
+
+
+def _kept_settings():
+    try:
+        lines = settings_file().read_text().splitlines()
+    except OSError:
+        return {}
+    pairs = (line.strip().removeprefix("export ").partition("=") for line in lines)
+    return {
+        name.strip(): value.strip().strip("'\"")
+        for name, sep, value in pairs
+        if sep and not name.startswith("#")
+    }
+
+
 def connection_settings():
-    uri = os.environ.get("DEEPTHOUGHT_NEO4J_URI")
-    password = os.environ.get("DEEPTHOUGHT_NEO4J_PASSWORD")
+    kept = _kept_settings()
+    uri = _setting("DEEPTHOUGHT_NEO4J_URI", kept)
+    password = _setting("DEEPTHOUGHT_NEO4J_PASSWORD", kept)
     if not uri or not password:
-        raise ValueError("Set DEEPTHOUGHT_NEO4J_URI and DEEPTHOUGHT_NEO4J_PASSWORD")
-    database = os.environ.get("DEEPTHOUGHT_NEO4J_DATABASE", "neo4j")
+        raise ValueError(
+            "Set DEEPTHOUGHT_NEO4J_URI and DEEPTHOUGHT_NEO4J_PASSWORD, in the "
+            f"environment or in {settings_file()}"
+        )
+    database = _setting("DEEPTHOUGHT_NEO4J_DATABASE", kept, "neo4j")
     if database == "system":
         raise ValueError("The system database is not a code graph")
     return dict(
         uri=uri,
-        user=os.environ.get("DEEPTHOUGHT_NEO4J_USER", "neo4j"),
+        user=_setting("DEEPTHOUGHT_NEO4J_USER", kept, "neo4j"),
         password=password,
         database=database,
     )

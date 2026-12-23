@@ -10,3 +10,4 @@ export { Search, jumpFor, parsePlace, resultKind, type Jump, type SearchProps } 
 export { Journey, JourneyOf, type JourneyProps, type JourneyOfProps, type JourneyPlace } from './Journey';
 export { LiveBar, LiveContext, useLive, markFor, withChanges, type Live, type LiveMarks } from './Live';
 export { OpenWorkspace, type OpenWorkspaceProps } from './OpenWorkspace';
+export { LivePane, type LivePaneProps } from './pane/LivePane';

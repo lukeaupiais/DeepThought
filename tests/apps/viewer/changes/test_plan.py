@@ -114,6 +114,7 @@ class GraphPlanTests(unittest.TestCase):
                 "name": None,
                 "kind": "forced",
                 "verdict": "open",
+                "open": True,
                 "reason": "",
                 "steps": ["s-2"],
             },
@@ -762,7 +763,13 @@ class FieldPlanTests(unittest.TestCase):
             "branch": "draft",
             "places": [
                 {"verdict": "change", "file": "a/x.py", "line": 3, "name": "f"},
-                {"verdict": None, "file": "b/y.py", "line": 1, "name": "u"},
+                {
+                    "verdict": None,
+                    "file": "b/y.py",
+                    "line": 1,
+                    "name": "u",
+                    "open": True,
+                },
             ],
             "overlay": [{"op": "add", "name": "ignored"}],
             "layer": {

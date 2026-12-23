@@ -1,0 +1,86 @@
+/* The live pane beside the chat (LivePane.tsx). */
+:root {
+  --dt-lp-blue: #2563eb;
+  --dt-lp-blue-soft: #e3ecfe;
+  --dt-lp-red: #d1342b;
+  --dt-lp-red-soft: #fdeceb;
+  --dt-lp-green: #1f8a4c;
+  --dt-lp-green-soft: #e5f5eb;
+  --dt-lp-orange: #d9730d;
+  --dt-lp-orange-soft: #fdf0e1;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --dt-lp-blue: #7ba6ff;
+    --dt-lp-blue-soft: #1c2c4d;
+    --dt-lp-red: #ff8077;
+    --dt-lp-red-soft: #43211f;
+    --dt-lp-green: #5fce8e;
+    --dt-lp-green-soft: #18362a;
+    --dt-lp-orange: #f5a04c;
+    --dt-lp-orange-soft: #3f2a14;
+  }
+}
+.dt-lp { display: flex; flex-direction: column; height: 100%; background: var(--dt-bg); }
+.dt-lp-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px; background: var(--dt-surface); border-bottom: 1px solid var(--dt-line); }
+.dt-lp-title { flex: 1; min-width: 0; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dt-lp-count { flex: none; font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; }
+.dt-lp-count.is-open { color: var(--dt-lp-red); background: var(--dt-lp-red-soft); }
+.dt-lp-count.is-clear, .dt-lp-count.is-written { color: var(--dt-lp-green); background: var(--dt-lp-green-soft); }
+.dt-lp-map { position: relative; flex: 1; min-height: 0; }
+.dt-lp-svg { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; user-select: none; }
+.dt-lp-empty { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; padding: 24px; text-align: center; color: var(--dt-muted); }
+.dt-lp-hidden { position: absolute; left: 14px; bottom: 8px; font-size: 12px; color: var(--dt-muted); }
+
+.dt-lp-line { fill: none; stroke: var(--dt-edge); stroke-width: 1.3; opacity: 0.55; transition: opacity 0.4s; }
+.dt-lp-line.is-lit { stroke: var(--dt-lp-blue); opacity: 0.9; }
+.dt-lp-line.is-quiet { opacity: 0.22; }
+#dt-lp-tip path { fill: none; stroke: context-stroke; stroke-width: 1.3; }
+.dt-lp-about { fill: none; stroke: var(--dt-lp-orange); stroke-width: 1.4; stroke-dasharray: 1 4; stroke-linecap: round; transition: opacity 0.3s; }
+.dt-lp-about.is-quiet { opacity: 0.15; }
+.dt-lp-dot { fill: var(--dt-lp-orange); }
+
+.dt-lp-node { cursor: pointer; outline: none; transition: transform 0.6s ease, opacity 0.4s; }
+.dt-lp-shape { fill: var(--dt-surface); stroke: var(--dt-edge); stroke-width: 1.3; transition: fill 0.5s, stroke 0.5s; }
+.dt-lp-lid { fill: none; stroke: var(--dt-edge); stroke-width: 1.1; transition: stroke 0.5s; }
+.dt-lp-name { font-size: 15px; font-weight: 600; fill: var(--dt-fg); text-anchor: middle; }
+.dt-lp-sub { font-size: 11.5px; fill: var(--dt-muted); text-anchor: middle; }
+.dt-lp-node.is-quiet { opacity: 0.5; }
+.dt-lp-node.is-changed .dt-lp-shape { fill: var(--dt-lp-blue-soft); stroke: var(--dt-lp-blue); stroke-width: 1.8; }
+.dt-lp-node.is-changed .dt-lp-lid { stroke: var(--dt-lp-blue); }
+.dt-lp-node.is-open .dt-lp-shape { fill: var(--dt-lp-red-soft); stroke: var(--dt-lp-red); stroke-width: 2; }
+.dt-lp-node.is-open .dt-lp-lid { stroke: var(--dt-lp-red); }
+.dt-lp-node.is-open .dt-lp-sub { fill: var(--dt-lp-red); font-weight: 600; }
+.dt-lp-node.is-new .dt-lp-shape { fill: var(--dt-lp-green-soft); stroke: var(--dt-lp-green); stroke-width: 1.8; stroke-dasharray: 5 4; }
+.dt-lp-node.is-new .dt-lp-lid { stroke: var(--dt-lp-green); }
+.dt-lp-node.is-done .dt-lp-shape { fill: var(--dt-lp-green-soft); stroke: var(--dt-lp-green); stroke-width: 1.8; }
+.dt-lp-node.is-done .dt-lp-lid { stroke: var(--dt-lp-green); }
+.dt-lp-check circle { fill: var(--dt-lp-green); }
+.dt-lp-check path { fill: none; stroke: var(--dt-surface); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.dt-lp-node.is-here { opacity: 1; }
+.dt-lp-node.is-here .dt-lp-shape { stroke: var(--dt-lp-orange); stroke-width: 2.6; stroke-dasharray: none; }
+.dt-lp-node.is-chosen .dt-lp-shape, .dt-lp-node:focus-visible .dt-lp-shape { stroke-width: 3; }
+.dt-lp-pill { transition: transform 0.6s ease; }
+.dt-lp-pill rect { fill: var(--dt-lp-orange-soft); stroke: var(--dt-lp-orange); stroke-width: 1.2; }
+.dt-lp-pill text { font-size: 12.5px; fill: var(--dt-lp-orange); text-anchor: middle; font-weight: 600; }
+
+.dt-lp-card { position: relative; flex: none; max-height: 46%; overflow: auto; padding: 12px 16px 14px; background: var(--dt-surface); border-top: 1px solid var(--dt-line); }
+.dt-lp-card h2 { margin: 0 0 6px; font-size: 14.5px; }
+.dt-lp-close { position: absolute; top: 8px; right: 12px; border: 0; background: none; color: var(--dt-muted); font-size: 20px; line-height: 1; cursor: pointer; }
+.dt-lp-said { list-style: none; margin: 0 0 10px; padding: 0; font-size: 12.5px; }
+.dt-lp-said li { display: flex; gap: 8px; padding: 3px 0 3px 10px; border-left: 3px solid var(--dt-lp-blue); margin: 3px 0; }
+.dt-lp-said li.is-open { border-color: var(--dt-lp-red); }
+.dt-lp-said li.is-added, .dt-lp-said li.is-done { border-color: var(--dt-lp-green); }
+.dt-lp-said li.is-deleted b { text-decoration: line-through; }
+.dt-lp-said span { color: var(--dt-muted); }
+
+.dt-lp-now { display: flex; align-items: center; gap: 8px; padding: 7px 14px; font-size: 12.5px; color: var(--dt-muted); background: var(--dt-surface); border-top: 1px solid var(--dt-line); }
+.dt-lp-now i { width: 8px; height: 8px; border-radius: 50%; background: var(--dt-line); }
+.dt-lp-now.is-running { color: var(--dt-fg); }
+.dt-lp-now.is-running i { background: var(--dt-lp-orange); animation: dt-lp-beat 1s ease-in-out infinite; }
+@keyframes dt-lp-beat { 50% { transform: scale(1.6); opacity: 0.5; } }
+@media (prefers-reduced-motion: reduce) {
+  .dt-lp-node, .dt-lp-pill { transition: none; }
+  .dt-lp-dot { display: none; }
+  .dt-lp-now.is-running i { animation: none; }
+}

@@ -3,7 +3,7 @@ import ELK from 'elkjs/lib/elk-api';
 import elkWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Home, HttpGraphClient, Panel, type HostBridge } from '../../core';
+import { Home, HttpGraphClient, LivePane, Panel, type HostBridge } from '../../core';
 
 /**
  * The standalone shell: a browser tab served by `deepthought-graph view`.
@@ -30,11 +30,14 @@ const elk = new ELK({ workerUrl: elkWorkerUrl });
 
 // The first page draws the system from the top level down (Home).
 // ?panel&repo=&snapshot=&path=&line= draws the side panel for that line of
-// code on its own, as an editor would beside the code.
+// code on its own, as an editor would beside the code. ?live follows the
+// agent's plan step by step, for an app's browser pane beside the chat.
 const panel = params.has('panel') && params.get('repo') && params.get('snapshot');
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    {panel ? (
+    {params.has('live') ? (
+      <LivePane client={new HttpGraphClient()} bridge={bridge} elk={elk} />
+    ) : panel ? (
       <div className="dt-panel-page">
         <Panel
           client={new HttpGraphClient()}

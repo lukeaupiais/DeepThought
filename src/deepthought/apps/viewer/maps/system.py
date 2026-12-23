@@ -2015,11 +2015,9 @@ class SystemViews:
             fills=fills,
         )
 
-    async def data_map(self, repo_url, snapshot_id, line=None):
-        """The data-flow view (see ``maps.data``); with ``line``, the stored
-        links behind that line of it."""
-        from .data import assemble_data_map
-
+    async def contract_uses(self, repo_url, snapshot_id):
+        """Every stored link from code to a contract, and the components of
+        the files those links start in: ``(links, homes)``."""
         links = await self._rows(
             "MATCH (a:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id})"
             "-[r]->(k:Contract {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
@@ -2045,12 +2043,19 @@ class SystemViews:
         homes = await self._homes(
             repo_url, snapshot_id, {link["source"]["file"] for link in links}
         )
-        return assemble_data_map(
-            repo_url,
-            snapshot_id,
+        return (
             [{**x, "properties": decode_properties(x["properties"])} for x in links],
             homes,
-            keep_links_of=line,
+        )
+
+    async def data_map(self, repo_url, snapshot_id, line=None):
+        """The data-flow view (see ``maps.data``); with ``line``, the stored
+        links behind that line of it."""
+        from .data import assemble_data_map
+
+        links, homes = await self.contract_uses(repo_url, snapshot_id)
+        return assemble_data_map(
+            repo_url, snapshot_id, links, homes, keep_links_of=line
         )
 
     _PLACE = (

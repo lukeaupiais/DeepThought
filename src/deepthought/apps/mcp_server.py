@@ -42,7 +42,7 @@ PLAN_IN_ROUNDS = (
     "with it, the same job done elsewhere, questions about inputs and "
     "stored data. It covers only that call.\n"
     "3. Answer with more steps, or say what you decide about a line in "
-    "your own words: editPlan(decide=[{{\"places\": [name], \"reason\": "
+    'your own words: editPlan(decide=[{{"places": [name], "reason": '
     "...}}]). Your words are recorded beside the graph's fact.\n"
     "4. checkPlan shows the whole plan when you want to step back.\n"
     "{report}"
@@ -139,7 +139,18 @@ async def startup_instructions(timeout=30):
         await manager.close()
 
 
-def create_server(instructions=None):
+# Tells the agent about the page that follows it, while no one has it open.
+PANE_NOTE = (
+    "The person can watch this plan on a live map at {url}. If this app has a "
+    "browser pane you can open, open that address there once, then go on; "
+    "otherwise give the person the link."
+)
+
+
+def create_server(instructions=None, *, session=None, pane=None):
+    """The MCP server. ``session`` (``viewer.pane.session.Session``) is told
+    of every tool call as it starts and ends; ``pane`` is the live pane
+    drawing it (``viewer.pane.service.PaneThread``)."""
     from mcp.server.fastmcp import Context, FastMCP
     from mcp.types import CallToolResult, TextContent
     import pydantic_core
@@ -173,7 +184,20 @@ def create_server(instructions=None):
             warming.cancel()
             await manager.close()
 
-    server = FastMCP(
+    class Server(FastMCP):
+        async def call_tool(self, name, arguments):
+            if session is None:
+                return await super().call_tool(name, arguments)
+            step = session.start(name, arguments)
+            try:
+                reply = await super().call_tool(name, arguments)
+            except BaseException:
+                session.finish(step, failed=True)
+                raise
+            session.finish(step, reply)
+            return reply
+
+    server = Server(
         "DeepThought",
         instructions=instructions or FALLBACK_INSTRUCTIONS,
         lifespan=lifespan,
@@ -587,7 +611,10 @@ def create_server(instructions=None):
             )
             if document is not None:
                 return _fit(reply, plan)
-            return await plan_loop.round_text(service, plan, reply)
+            text = await plan_loop.round_text(service, plan, reply)
+            if intent and not plan and pane is not None and pane.url and not pane.open:
+                text = f"{text}\n\n{PANE_NOTE.format(url=pane.url)}"
+            return text
         except ValueError as error:
             return {"status": "invalid_input", "error": str(error)[:500]}
 
@@ -1392,7 +1419,43 @@ def main():
 
         print(f"DeepThought: no graph map at startup: {error}", file=sys.stderr)
         instructions = None
-    create_server(instructions).run(transport="stdio")
+    session, pane = live_pane()
+    if pane is not None and pane.url:
+        instructions = (
+            f"{instructions or FALLBACK_INSTRUCTIONS}\n\nThe live map of this "
+            f"chat's planning is at {pane.url}."
+        )
+    create_server(instructions, session=session, pane=pane).run(transport="stdio")
+
+
+def live_pane():
+    """The session record and the pane that draws it, started; ``(None,
+    None)`` when no pane is wanted (``DEEPTHOUGHT_PANE=off``)."""
+    from .viewer.pane.service import (
+        PaneThread,
+        first_port,
+        pane_wanted,
+        workspace_folder,
+    )
+    from .viewer.pane.session import Session
+
+    if not pane_wanted():
+        return None, None
+    session = Session()
+    try:
+        pane = PaneThread(
+            session,
+            connection_settings(),
+            port=first_port(),
+            workspace=workspace_folder(),
+        )
+    except ValueError as error:  # The tools still work; say why.
+        import sys
+
+        print(f"DeepThought: no live pane: {error}", file=sys.stderr)
+        return None, None
+    pane.start()
+    return session, pane
 
 
 # A path query that finds nothing is often an impact question: say which
