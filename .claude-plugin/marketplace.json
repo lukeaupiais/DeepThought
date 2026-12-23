@@ -1,0 +1,12 @@
+{
+  "name": "deepthought",
+  "description": "DeepThought's own plugin.",
+  "owner": { "name": "DeepThought" },
+  "plugins": [
+    {
+      "name": "deepthought",
+      "source": "./plugin",
+      "description": "Plan changes on a map of your whole system, and watch the plan grow beside the chat."
+    }
+  ]
+}
