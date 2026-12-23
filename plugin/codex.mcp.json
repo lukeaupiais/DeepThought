@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "deepthought": {
+      "command": "deepthought-mcp",
+      "startup_timeout_sec": 60,
+      "tool_timeout_sec": 300,
+      "env_vars": [
+        "DEEPTHOUGHT_NEO4J_URI",
+        "DEEPTHOUGHT_NEO4J_PASSWORD",
+        "DEEPTHOUGHT_NEO4J_USER",
+        "DEEPTHOUGHT_NEO4J_DATABASE",
+        "DEEPTHOUGHT_WORKSPACE",
+        "DEEPTHOUGHT_PANE",
+        "DEEPTHOUGHT_PANE_PORT"
+      ]
+    }
+  }
+}

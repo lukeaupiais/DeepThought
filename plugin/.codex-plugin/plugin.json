@@ -1,0 +1,18 @@
+{
+  "name": "deepthought",
+  "version": "0.1.0",
+  "description": "Plan changes on a map of your whole system, and watch the plan grow beside the chat.",
+  "repository": "https://github.com/lukeaupiais/deepthought",
+  "license": "Apache-2.0",
+  "skills": "./skills/",
+  "mcpServers": "./codex.mcp.json",
+  "interface": {
+    "displayName": "DeepThought",
+    "shortDescription": "Plan changes on a live map of your system.",
+    "longDescription": "Answers what code calls, uses or reaches from a graph of the whole system, plans a change step by step on it, and shows the plan on a live map in the browser pane.",
+    "developerName": "DeepThought",
+    "category": "Productivity",
+    "capabilities": ["Interactive", "Read"],
+    "defaultPrompt": ["Plan this change with DeepThought and show me the live map."]
+  }
+}
