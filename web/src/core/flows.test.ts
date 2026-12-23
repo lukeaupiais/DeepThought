@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { changeLines, flowName, stepWords } from './Flows';
+import { changeLines, flowName, stepsTone, stepWords } from './Flows';
 import type { Flow, FlowStep } from './view';
 
 const step = (s: Partial<FlowStep>): FlowStep => ({ kind: 'reads', target: 'items', file: 'a.go', line: 1, within: 'f', ...s });
@@ -20,6 +20,15 @@ describe('flow steps', () => {
     const flow = { name: 'server.getItem', triggers: [] } as unknown as Flow;
     expect(flowName(flow)).toBe('server.getItem');
     expect(flowName({ ...flow, triggers: [{ relation: 'HANDLES', id: 'r', name: 'GET /items/{id}', line: 4 }] })).toBe('GET /items/{id}');
+  });
+});
+
+describe('stepsTone', () => {
+  it('puts a step that needs you before one that changes', () => {
+    const flow = (...plans: FlowStep['plan'][]) => ({ plan: 'red', steps: plans.map((plan) => step({ plan })) }) as unknown as Flow;
+    expect(stepsTone(flow('indigo', 'red'))).toBe('red');
+    expect(stepsTone(flow(undefined, 'indigo'))).toBe('indigo');
+    expect(stepsTone(flow(undefined))).toBeUndefined();
   });
 });
 

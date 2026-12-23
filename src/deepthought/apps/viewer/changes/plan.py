@@ -258,8 +258,12 @@ def graph_plan_places(export):
     """Each place a graph plan reaches, drawn with its decision."""
     places = []
     for place in export.get("places", []):
-        role = place.get("verdict") or "open"
-        if role not in GRAPH_ROLES:
+        # Open is what the plan's own report lists as open; a place the agent
+        # said something about, or one only to re-test, is settled.
+        role = "covered"
+        if place.get("verdict") == "change":
+            role = "change"
+        elif place.get("open"):
             role = "open"
         places.append(
             {

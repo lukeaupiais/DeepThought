@@ -58,6 +58,13 @@ export interface FlowsProps {
   plan?: string;
   /** Open the code of a step. */
   goTo(path: string, line: number, name?: string): void;
+  /** Colour flows by their steps alone, without what the plan may do to their behaviour. */
+  stepsOnly?: boolean;
+}
+
+/** The tone of a flow from its steps: what needs you before what changes. */
+export function stepsTone(flow: Flow): Flow['plan'] {
+  return (['red', 'indigo', 'grey'] as const).find((tone) => flow.steps.some((s) => s.plan === tone));
 }
 
 /**
@@ -70,7 +77,7 @@ export interface FlowsProps {
  * plan with a layer also marks what it does to each flow's behaviour, and
  * lists the signature lines it adds and removes.
  */
-export function Flows({ client, repo, snapshot, component, plan, goTo }: FlowsProps) {
+export function Flows({ client, repo, snapshot, component, plan, goTo, stepsOnly }: FlowsProps) {
   const [view, setView] = useState<FlowsView | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   useEffect(() => {
@@ -95,8 +102,9 @@ export function Flows({ client, repo, snapshot, component, plan, goTo }: FlowsPr
       <ul className="dt-flows-list">
         {view.flows.map((flow) => {
           const isOpen = open === flow.id;
+          const tone = stepsOnly ? stepsTone(flow) : flow.plan;
           return (
-            <li key={flow.id} className={`dt-flow${flow.plan ? ` is-${flow.plan}` : ''}${flow.triggers.length ? '' : ' is-untriggered'}`}>
+            <li key={flow.id} className={`dt-flow${tone ? ` is-${tone}` : ''}${flow.triggers.length ? '' : ' is-untriggered'}`}>
               <button
                 type="button"
                 className="dt-flow-head"
@@ -105,7 +113,7 @@ export function Flows({ client, repo, snapshot, component, plan, goTo }: FlowsPr
                 onClick={() => setOpen(isOpen ? null : flow.id)}
               >
                 <span className="dt-flow-name">{flowName(flow)}</span>
-                {flow.change && (
+                {flow.change && !stepsOnly && (
                   <span className="dt-flow-mark" title={changeWhy(flow.change) || undefined}>
                     {flow.change.mark}
                   </span>
