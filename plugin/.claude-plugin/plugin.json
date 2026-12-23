@@ -1,6 +1,8 @@
 {
   "name": "deepthought",
-  "description": "Ask DeepThought's code graph what code calls, uses or reaches, and plan changes from it.",
+  "version": "0.1.0",
+  "description": "Plan changes on a map of your whole system, and watch the plan grow beside the chat.",
+  "author": { "name": "DeepThought" },
   "repository": "https://github.com/lukeaupiais/deepthought",
   "license": "Apache-2.0",
   "extensions": {

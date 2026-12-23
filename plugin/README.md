@@ -1,28 +1,53 @@
 # DeepThought plugin
 
-A plugin that gives agents DeepThought's MCP tools (`deepthought-mcp`). It works
-in Convoy and Claude Code, and in any client that reads a `.mcp.json` plugin.
+A plugin that gives agents DeepThought's MCP tools (`deepthought-mcp`) and shows
+the plan they make on a live map beside the chat. It works in Claude Code (the
+desktop app's Code tab and the command line), Codex (in the ChatGPT desktop app
+and the command line) and Convoy, and in any client that reads a `.mcp.json`
+plugin.
 
 ## Set up the computer that runs it
 
-1. Install DeepThought with the `mcp` extra, for example in a virtualenv:
-   `python -m venv ~/.venvs/deepthought && ~/.venvs/deepthought/bin/pip install 'deepthought-analysis-engine[mcp] @ git+https://github.com/lukeaupiais/deepthought.git'`
-2. Set these in the environment of the process that starts plugins (in Convoy,
-   the runner):
-   - `DEEPTHOUGHT_NEO4J_URI` and `DEEPTHOUGHT_NEO4J_PASSWORD` (required)
-   - `DEEPTHOUGHT_NEO4J_USER` and `DEEPTHOUGHT_NEO4J_DATABASE` (default `neo4j`)
-   - `DEEPTHOUGHT_MCP`: the full path of `deepthought-mcp` when it isn't on `PATH`,
-     such as `~/.venvs/deepthought/bin/deepthought-mcp`
-   - `DEEPTHOUGHT_GRAPH`: the full path of `deepthought-graph` when it isn't on
-     `PATH`, for the System view below
-3. For the System view, build the viewer app once (`npm ci && npm run build` in
-   the repository's `web/` folder) and install DeepThought from that checkout
-   in editable mode (`pip install -e '.[mcp]'`), so `deepthought-graph view`
-   finds the built app.
+1. Get DeepThought with its viewer app:
+
+   ```sh
+   git clone https://github.com/lukeaupiais/deepthought.git && cd deepthought
+   (cd web && npm ci && npm run build)
+   python -m venv .venv && .venv/bin/pip install -e '.[mcp]'
+   ln -s "$PWD"/.venv/bin/deepthought-{mcp,graph} ~/.local/bin/
+   ```
+
+2. Say where Neo4j is, in `~/.config/deepthought/env` (readable by you only).
+   Desktop apps do not read your shell's settings, so a file is the way that
+   works for all of them:
+
+   ```sh
+   DEEPTHOUGHT_NEO4J_URI=bolt://localhost:7687
+   DEEPTHOUGHT_NEO4J_PASSWORD=...
+   ```
+
+   `DEEPTHOUGHT_NEO4J_USER` and `DEEPTHOUGHT_NEO4J_DATABASE` default to `neo4j`.
+   The same names in the environment win over the file; in Convoy, set them for
+   the runner.
+
+3. Index the code you work on: `deepthought-graph index <folder>
+   --repository-id <name>`.
+
+When the commands are not on `PATH`, set `DEEPTHOUGHT_MCP` (Claude Code, Convoy)
+and `DEEPTHOUGHT_GRAPH` (Convoy) to their full paths.
 
 ## What it adds
 
-- **Agents and chats:** DeepThought's MCP tools.
+- **Agents and chats:** DeepThought's MCP tools, and a skill that has the agent
+  plan on the map before it writes code.
+- **The live map:** a page on this computer, `http://localhost:8790/?live` (the
+  next free port for each further chat). It follows the agent's steps: what each
+  one looked at, the parts the plan changes, what is still open, the decisions,
+  and each part ticked off as its code is written. The agent opens it in the
+  app's browser pane, or you open the link. Set `DEEPTHOUGHT_PANE=off` to go
+  without, `DEEPTHOUGHT_PANE_PORT` for another first port, and
+  `DEEPTHOUGHT_WORKSPACE` when the app does not start its servers in the folder
+  you work in.
 - **Code (Convoy):** a System view beside the code. Convoy starts
   `deepthought-graph view --workspaces <folder>` on the folder's runner and
   frames its embedded page, which shows the open folder's system (indexing it
@@ -34,5 +59,9 @@ in Convoy and Claude Code, and in any client that reads a `.mcp.json` plugin.
 - **Convoy:** Settings > Plugins > Add plugin, Git URL
   `https://github.com/lukeaupiais/deepthought`, subfolder `plugin`. Keep Access
   on **Full access**: the server needs the network to reach Neo4j.
-- **Claude Code:** `claude --plugin-dir path/to/deepthought/plugin`, or add it
-  from a marketplace that lists this folder.
+- **Claude Code:** `/plugin marketplace add lukeaupiais/deepthought`, then
+  `/plugin install deepthought@deepthought`. From a checkout:
+  `claude --plugin-dir path/to/deepthought/plugin`.
+- **Codex and ChatGPT:** `codex plugin marketplace add lukeaupiais/deepthought`,
+  then `codex plugin add deepthought@deepthought`. The desktop app and the
+  command line share the setting.
