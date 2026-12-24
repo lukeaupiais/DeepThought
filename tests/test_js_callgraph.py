@@ -258,25 +258,33 @@ class MemoryTests(unittest.TestCase):
         # Jelly's heap gets a share of the memory free when it starts, so a
         # project too large ends Jelly with a heap error, not the system
         # killing it.
-        with mock.patch.object(js_callgraph, "_available_mb", return_value=10000):
+        with mock.patch.object(
+            js_callgraph, "available_memory", return_value=10000 << 20
+        ):
             environ = js_callgraph.jelly_environment({"NODE_OPTIONS": "--trace-gc"})
         self.assertEqual(
             environ["NODE_OPTIONS"], "--trace-gc --max-old-space-size=6000"
         )
-        with mock.patch.object(js_callgraph, "_available_mb", return_value=100):
+        with mock.patch.object(
+            js_callgraph, "available_memory", return_value=100 << 20
+        ):
             environ = js_callgraph.jelly_environment({})
         self.assertEqual(environ["NODE_OPTIONS"], "--max-old-space-size=512")
 
     def test_a_heap_limit_given_is_kept(self):
         given = {"NODE_OPTIONS": "--max-old-space-size=2048"}
-        with mock.patch.object(js_callgraph, "_available_mb", return_value=100):
+        with mock.patch.object(
+            js_callgraph, "available_memory", return_value=100 << 20
+        ):
             self.assertEqual(js_callgraph.jelly_environment(given), given)
-        with mock.patch.object(js_callgraph, "_available_mb", return_value=None):
+        with mock.patch.object(js_callgraph, "available_memory", return_value=None):
             self.assertEqual(js_callgraph.jelly_environment({"A": "b"}), {"A": "b"})
 
     def test_a_program_running_alone_raises_a_smaller_heap_limit_given(self):
         given = {"NODE_OPTIONS": "--trace-gc --max-old-space-size=8192"}
-        with mock.patch.object(js_callgraph, "_available_mb", return_value=12000):
+        with mock.patch.object(
+            js_callgraph, "available_memory", return_value=12000 << 20
+        ):
             raised = js_callgraph.jelly_environment(given, 0.85)
             # Jelly's own share keeps the limit given.
             kept = js_callgraph.jelly_environment(given)
@@ -284,7 +292,9 @@ class MemoryTests(unittest.TestCase):
             raised["NODE_OPTIONS"], "--trace-gc --max-old-space-size=10200"
         )
         self.assertEqual(kept, given)
-        with mock.patch.object(js_callgraph, "_available_mb", return_value=5000):
+        with mock.patch.object(
+            js_callgraph, "available_memory", return_value=5000 << 20
+        ):
             # Never lowered.
             self.assertEqual(js_callgraph.jelly_environment(given, 0.85), given)
 

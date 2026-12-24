@@ -34,8 +34,8 @@ import time
 
 from deepthought.common.path_patterns import matches_any
 from deepthought.common import scratch as scratch_directories
-from deepthought.common.memory import HEAVY_NEED, heavy_program
-from deepthought.common.walk import is_go_vendor
+from deepthought.common.memory import HEAVY_NEED, available_memory, heavy_program
+from deepthought.common.walk import is_go_vendor, kept_directories
 from deepthought.analysis.adapters.languages.go.callgraph import (
     early_call_graph_running,
     wait_early,
@@ -314,17 +314,17 @@ def _requirements(name):
 
 
 def source_files(workspace, languages):
-    """Repository-relative source files of the given languages, outside
-    dependency trees and virtual environments."""
+    """Repository-relative source files of the given languages in the folders
+    the rest of the analysis reads (``kept_directories``: no dependency tree,
+    other checkout inside this one, or build output), outside virtual
+    environments."""
     root = Path(workspace).resolve(strict=True)
     found = {}
     for directory, names, filenames in os.walk(root, followlinks=False):
         names[:] = sorted(
             name
-            for name in names
+            for name in kept_directories(directory, names)
             if name not in _SKIP_DIRECTORIES
-            and name != "node_modules"
-            and not is_go_vendor(Path(directory) / name)
             and not (Path(directory) / name).is_symlink()
             and not _virtualenv(Path(directory) / name)
         )
@@ -518,15 +518,13 @@ def _environment(
     if spec.name == "scip-typescript":
         env = typescript_environment(env)
     if spec.name == "scip-go":
-        env.update(_go_environment(platform or GO_PLATFORM, tags))
+        # The go.work joining the module with the repository's sibling
+        # modules (go_dependencies.download), else none: a module is indexed
+        # as it was downloaded.
+        workfile = (dependencies or {}).get("workfile")
+        env.update(_go_environment(platform or GO_PLATFORM, tags, workfile))
         if dependencies is not None:
             env.update(_go_cache_environment(dependencies))
-            # The go.work joining the module with the repository's sibling
-            # modules it requires (go_dependencies.download), else none: a
-            # module is indexed as it was downloaded, and a go.work the
-            # repository commits without its go.work.sum would have the go
-            # command write one into the workspace.
-            env["GOWORK"] = dependencies.get("workfile") or "off"
         if is_go_vendor(Path(base or root) / "vendor"):
             # A vendored module builds from vendor/ (the dependency step
             # downloads nothing for it). Go uses vendor/ by default only
@@ -562,28 +560,28 @@ YARN_ENVIRONMENT = {"SKIP_YARN_COREPACK_CHECK": "1"}
 GO_PLATFORM = "linux/amd64"
 
 
-def _go_environment(platform, tags=()):
+def _go_environment(platform, tags=(), workfile=None):
     goos, goarch = platform.split("/")
     flags = "-tags=" + ",".join(tags) if tags else ""
     # Each module is built on its own (a go.work the repository commits
     # would have the go command write a go.work.sum into the workspace);
-    # scip-go is given the go.work joining its siblings (_environment).
+    # it is given the go.work joining its siblings (``workfile``).
     return {
         "GOOS": goos,
         "GOARCH": goarch,
         "CGO_ENABLED": "0",
         "GOFLAGS": flags,
-        "GOWORK": "off",
+        "GOWORK": workfile or "off",
     }
 
 
-def _go_command(arguments, cwd, environ, platform=GO_PLATFORM, tags=()):
+def _go_command(arguments, cwd, environ, platform=GO_PLATFORM, tags=(), workfile=None):
     """Output of the go command, or None where it is missing or fails."""
     env = dict(os.environ if environ is None else environ)
     go = shutil.which("go", path=env.get("PATH"))
     if go is None:
         return None
-    env.update(_go_environment(platform, tags))
+    env.update(_go_environment(platform, tags, workfile))
     try:
         result = subprocess.run(
             [go, *arguments],
@@ -599,7 +597,7 @@ def _go_command(arguments, cwd, environ, platform=GO_PLATFORM, tags=()):
     return result.stdout if result.returncode == 0 else None
 
 
-def go_broken_packages(root, module, directories, environ=None, tags=()):
+def go_broken_packages(root, module, directories, environ=None, tags=(), workfile=None):
     """The module-relative package directories, of those named, that the go
     command cannot load (an error in the package or its dependencies); None
     when the go command is missing or fails."""
@@ -616,6 +614,7 @@ def go_broken_packages(root, module, directories, environ=None, tags=()):
         environ,
         GO_PLATFORM,
         tags,
+        workfile,
     )
     if listed is None:
         return None
@@ -648,7 +647,7 @@ def go_platforms(environ=None):
     ]
 
 
-def _files_by_platform(root, module, platforms, environ=None):
+def _files_by_platform(root, module, platforms, environ=None, workfile=None):
     """(platform, go_package_files) for each of ``platforms`` in order. The
     listings run ahead of the caller, one per CPU; those not started when
     the caller stops are not run."""
@@ -658,7 +657,7 @@ def _files_by_platform(root, module, platforms, environ=None):
         max_workers=min(len(platforms), os.cpu_count() or 1)
     ) as pool:
         listing = [
-            pool.submit(go_package_files, root, module, platform, environ)
+            pool.submit(go_package_files, root, module, platform, environ, (), workfile)
             for platform in platforms
         ]
         try:
@@ -669,7 +668,7 @@ def _files_by_platform(root, module, platforms, environ=None):
                 files.cancel()
 
 
-def go_package_files(root, module, platform, environ=None, tags=()):
+def go_package_files(root, module, platform, environ=None, tags=(), workfile=None):
     """Workspace-relative Go files the go command compiles in ``module`` for
     ``platform`` and build ``tags`` (sources and tests), and those it ignores
     there because of build constraints. A package whose every file is
@@ -686,6 +685,7 @@ def go_package_files(root, module, platform, environ=None, tags=()):
         environ,
         platform,
         tags,
+        workfile,
     )
     built, ignored = set(), set()
     for line in (listed or "").splitlines():
@@ -2407,13 +2407,9 @@ def _node_heap_limit_mb(env):
 
 def _indexer_heap_mb():
     """The heap a Node indexer run alone gets: a share of the memory free
-    now (see js_callgraph._available_mb), or None when that is unknown."""
-    from deepthought.analysis.adapters.languages.typescript.callgraph import (
-        _available_mb,
-    )
-
-    available = _available_mb()
-    return None if available is None else int(available * INDEXER_HEAP_SHARE)
+    now (``available_memory``), or None when that is unknown."""
+    available = available_memory()
+    return None if available is None else int(available * INDEXER_HEAP_SHARE) >> 20
 
 
 def _heap_needed_mb(spec, limit, output, inputs):
@@ -3398,9 +3394,14 @@ def index_workspace(
     timeout=None,
     environ=None,
     packages_directory=None,
+    include=None,
+    exclude=None,
 ):
     """Run every pinned indexer the languages need; report coverage per file.
 
+    ``include``/``exclude`` (glob patterns over workspace-relative paths) cut
+    the files covered: a module or project holding none of them is not
+    indexed, nor is a file left out compiled for its own sake.
     ``timeout`` bounds each indexer run and dependency install, in seconds;
     by default ``indexer_timeout`` of the workspace's source files.
 
@@ -3419,9 +3420,16 @@ def index_workspace(
     if unknown:
         raise ValueError("No SCIP indexer for " + ", ".join(sorted(unknown)))
     sources = source_files(root, set(languages))
-    present = {language for language in sources.values()}
     if timeout is None:
+        # Of every file: a project is compiled whole for the files covered.
         timeout = indexer_timeout(len(sources), environ)
+    sources = {
+        path: language
+        for path, language in sources.items()
+        if matches_any(path, tuple(include or ("*",)))
+        and not matches_any(path, tuple(exclude or ()))
+    }
+    present = set(sources.values())
     if packages_directory is not None:
         # The caller keeps the installed packages for its other tools.
         return _index_workspace(
@@ -3459,6 +3467,18 @@ def _index_workspace(
         typescript_projects(root) if present & {"typescript", "javascript"} else []
     )
     python = python_projects(root) if "python" in present else []
+
+    def holding(directories, languages):
+        """Those of the project directories with a file to cover below them."""
+        return [
+            d
+            for d in directories
+            if any(
+                language in languages and path.startswith(d + "/")
+                for path, language in sources.items()
+            )
+        ]
+
     # First passes: (spec, module, name, nested directories) in order.
     first = []
     for spec in INDEXERS.values():
@@ -3470,9 +3490,9 @@ def _index_workspace(
         if spec.name == "scip-go":
             units = modules or ["."]
         elif spec.name == "scip-typescript":
-            units = [None, *projects]
+            units = [None, *holding(projects, spec.languages)]
         elif spec.name == "scip-python":
-            units = [None, *python]
+            units = [None, *holding(python, spec.languages)]
         for module in units:
             name = spec.name
             if module not in (None, "."):
@@ -3647,6 +3667,13 @@ def _index_workspace(
     # the go command loads without errors (scip-go fails a whole run on one
     # that does not), so a broken example costs only its own files.
     ignored_pass = {}
+    if go_runs:
+        prepared = _prepared_go_modules(root, Path(packages), environ, timeout)
+        # {module: the go.work it was joined with its siblings by}.
+        workfiles = {
+            module: entry.get("workfile")
+            for module, entry in prepared["modules"].items()
+        }
     for module, run in sorted(go_runs.items()):
         if run.status != "indexed":
             continue
@@ -3669,6 +3696,7 @@ def _index_workspace(
             module,
             sorted({Path(p[len(prefix) :]).parent.as_posix() for p in candidates}),
             environ,
+            workfile=workfiles.get(module),
         )
         if broken is None:
             continue
@@ -3706,9 +3734,7 @@ def _index_workspace(
         # The go command lists packages from the same downloaded modules.
         environ = {
             **(os.environ if environ is None else environ),
-            **_go_cache_environment(
-                _prepared_go_modules(root, Path(packages), environ, timeout)
-            ),
+            **_go_cache_environment(prepared),
         }
     for module, run in sorted(go_runs.items()):
         if run.status != "indexed":
@@ -3721,13 +3747,18 @@ def _index_workspace(
             and path not in run.documents
             and path not in passes
         }
-        _, ignored = go_package_files(root, module, GO_PLATFORM, environ)
+        workfile = workfiles.get(module)
+        _, ignored = go_package_files(
+            root, module, GO_PLATFORM, environ, workfile=workfile
+        )
         constrained |= missing & ignored
         missing &= ignored
         if missing and platforms is None:
             platforms = go_platforms(environ)
         with closing(
-            _files_by_platform(root, module, platforms if missing else (), environ)
+            _files_by_platform(
+                root, module, platforms if missing else (), environ, workfile
+            )
         ) as listed:
             for platform, (built, _) in listed:
                 if not missing:
@@ -3787,7 +3818,9 @@ def _index_workspace(
                 continue
             tried.append(tags)
             left = {p for p in tagged if p not in passes}
-            built, _ = go_package_files(root, module, GO_PLATFORM, environ, tags)
+            built, _ = go_package_files(
+                root, module, GO_PLATFORM, environ, tags, workfiles.get(module)
+            )
             # scip-go fails a whole run on one package that does not load.
             broken = go_broken_packages(
                 root,
@@ -3795,6 +3828,7 @@ def _index_workspace(
                 sorted({Path(p[len(prefix) :]).parent.as_posix() for p in left}),
                 environ,
                 tags,
+                workfiles.get(module),
             )
             chosen = sorted(
                 p
@@ -4285,11 +4319,11 @@ def index_for_analysis(
 ):
     """Run the pinned indexers for one analysis and ingest what they wrote.
 
-    Returns the ``index_workspace`` report, its coverage cut to the files the
-    analysis reads (``include``/``exclude`` glob patterns), and the ingested
-    indexes paired with their receipt digests; ``(None, [])`` when no
-    requested language has an indexer. Raises ``IndexerFailure`` when an
-    indexer is missing, failed or wrong. A file no compiler can index keeps an
+    Returns the ``index_workspace`` report over the files the analysis reads
+    (``include``/``exclude`` glob patterns), and the ingested indexes
+    paired with their receipt digests; ``(None, [])`` when no requested
+    language has an indexer. Raises ``IndexerFailure`` when an indexer is
+    missing, failed or wrong. A file no compiler can index keeps an
     uncovered entry with its reason and the parser's call rules."""
 
     requested = LANGUAGE_INDEXERS if languages is None else languages
@@ -4303,22 +4337,12 @@ def index_for_analysis(
         environ=environ,
         timeout=timeout,
         packages_directory=packages_directory,
+        include=include,
+        exclude=exclude,
     )
     # A Go call graph started early runs in the room this process leaves
     # it: it finishes before the ingest below grows the process.
     wait_early(workspace)
-
-    def analyzed(path):
-        return matches_any(path, include or ("*",)) and not matches_any(
-            path, exclude or ()
-        )
-
-    report["coverage"] = {
-        path: entry for path, entry in report["coverage"].items() if analyzed(path)
-    }
-    report["uncovered"] = sum(
-        1 for entry in report["coverage"].values() if entry["status"] != "covered"
-    )
     failed = failed_files(report)
     if failed:
         raise IndexerFailure(report, failed)

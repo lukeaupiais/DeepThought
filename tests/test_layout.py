@@ -131,10 +131,6 @@ KNOWN_EXCEPTIONS = {
     ): "language parts of indexing; move into plugins with registration",
     (
         "deepthought.analysis.tools.scip.indexers",
-        "deepthought.analysis.adapters.languages.typescript.callgraph",
-    ): "language parts of indexing; move into plugins with registration",
-    (
-        "deepthought.analysis.tools.scip.indexers",
         "deepthought.analysis.adapters.languages.typescript.dependencies",
     ): "language parts of indexing; move into plugins with registration",
     (
