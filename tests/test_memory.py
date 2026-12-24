@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -62,6 +64,51 @@ class MemoryTest(unittest.TestCase):
         self.assertEqual(room, 9000)
         (limits / "memory.limit_in_bytes").write_text("9223372036854771712\n")
         self.assertIsNone(memory._cgroup_v1_room(root / "cgroup", root / "memory"))
+
+    def test_the_nearest_cgroup_v2_limit_bounds_the_memory_available(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        (root / "cgroup").write_text("0::/user/index.service\n")
+        base = root / "fs"
+        for group, limit, held in (
+            ("user", 9000, 2000),
+            ("user/index.service", 5000, 1500),
+        ):
+            (base / group).mkdir(parents=True)
+            (base / group / "memory.max").write_text(f"{limit}\n")
+            (base / group / "memory.stat").write_text(f"anon {held}\nfile 900\n")
+        self.assertEqual(memory._cgroup_v2_room(root / "cgroup", base), 3500)
+        (base / "user/index.service/memory.max").write_text("max\n")
+        self.assertEqual(memory._cgroup_v2_room(root / "cgroup", base), 7000)
+        (base / "user/memory.max").write_text("max\n")
+        self.assertIsNone(memory._cgroup_v2_room(root / "cgroup", base))
+
+    def test_heavy_programs_that_do_not_fit_together_take_turns(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        gigabyte, running, most = 1 << 30, [], []
+
+        def index():
+            with memory.heavy_program(memory.HEAVY_NEED):
+                running.append(1)
+                most.append(len(running))
+                time.sleep(0.1)
+                running.pop()
+
+        for free, together in ((4 * gigabyte, 1), (8 * gigabyte, 2)):
+            most.clear()
+            with (
+                mock.patch.dict(
+                    os.environ, {memory.HEAVY_PROGRAMS_VARIABLE: str(root)}
+                ),
+                mock.patch.object(memory, "available_memory", return_value=free),
+            ):
+                threads = [threading.Thread(target=index) for _ in range(2)]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join()
+            self.assertEqual(max(most), together)
 
 
 if __name__ == "__main__":

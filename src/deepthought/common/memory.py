@@ -37,18 +37,41 @@ def available_memory(meminfo="/proc/meminfo", swap=True):
         limits.append(max(0, found["MemAvailable"] - max(0, swapped)))
     except (OSError, ValueError, KeyError):
         pass
-    try:
-        maximum = Path("/sys/fs/cgroup/memory.max").read_text().strip()
-        if maximum != "max":
-            stat = _memory_stat(Path("/sys/fs/cgroup/memory.stat"))
-            used = stat["anon"] + stat.get("shmem", 0) + stat.get("file_mapped", 0)
-            limits.append(max(0, int(maximum) - used))
-    except (OSError, ValueError, KeyError):
-        pass
-    room = _cgroup_v1_room()
-    if room is not None:
-        limits.append(room)
+    for room in (_cgroup_v2_room(), _cgroup_v1_room()):
+        if room is not None:
+            limits.append(room)
     return min(limits) if limits else None
+
+
+def _cgroup_v2_room(cgroups="/proc/self/cgroup", base="/sys/fs/cgroup"):
+    """The least room left under the cgroup v2 memory limits this process is
+    in: its own group's (a service or a session given a limit) and those of
+    the groups above it, up to the container's. None without one."""
+    base = Path(base)
+    try:
+        own = next(
+            line.split(":", 2)[2].strip()
+            for line in Path(cgroups).read_text().splitlines()
+            if line.startswith("0::")
+        )
+    except (OSError, StopIteration):
+        own = "/"
+    group = base / own.lstrip("/")
+    if ".." in group.parts:
+        group = base  # outside what this container sees
+    rooms = []
+    for directory in (group, *group.parents):
+        try:
+            maximum = (directory / "memory.max").read_text().strip()
+            if maximum != "max":
+                stat = _memory_stat(directory / "memory.stat")
+                used = stat["anon"] + stat.get("shmem", 0) + stat.get("file_mapped", 0)
+                rooms.append(max(0, int(maximum) - used))
+        except (OSError, ValueError, KeyError):
+            pass
+        if directory == base:
+            break
+    return min(rooms) if rooms else None
 
 
 def _cgroup_v1_room(cgroups="/proc/self/cgroup", base="/sys/fs/cgroup/memory"):
@@ -127,6 +150,8 @@ def resident_bytes(pid):
 # each running one keeps a file in a directory the analysis process and the
 # processes it starts share through the environment. The call graph's
 # memory gate makes room for them.
+# What such a program is taken to need when nothing says how much it will.
+HEAVY_NEED = 3 << 30
 HEAVY_PROGRAMS_VARIABLE = "DEEPTHOUGHT_HEAVY_PROGRAMS"
 _HEAVY_COUNT = itertools.count()
 
