@@ -2,7 +2,12 @@
 
 import unittest
 
-from deepthought.apps.viewer.pane.session import Session, subjects, title
+from deepthought.apps.viewer.pane.session import (
+    Session,
+    named_in,
+    subjects,
+    title,
+)
 
 
 class SessionTests(unittest.TestCase):
@@ -13,8 +18,11 @@ class SessionTests(unittest.TestCase):
             {"intent": "Ship apart", "about": ["orders"], "repository_id": "r"},
         )
         self.assertEqual(session.read()["steps"][0]["state"], "running")
-        session.finish(
-            step, "PLAN plan-0a1b2c3d4e\n  Store.Load  a/store.go:12\n a/store.go:12"
+        session.close(
+            step,
+            *named_in(
+                "PLAN plan-0a1b2c3d4e\n Store.Load a/store.go:12\n a/store.go:12"
+            ),
         )
         read = session.read()
         self.assertEqual((read["repo"], read["plan"]), ("r", "plan-0a1b2c3d4e"))
@@ -26,18 +34,18 @@ class SessionTests(unittest.TestCase):
     def test_places_are_read_from_structured_replies(self):
         session = Session()
         step = session.start("findUses", {"symbol": "Load"})
-        session.finish(step, ([], {"uses": [{"file": "b.py", "line": 3}]}))
+        session.close(step, *named_in(([], {"uses": [{"file": "b.py", "line": 3}]})))
         self.assertEqual(session.read()["steps"][0]["places"], [("b.py", 3)])
 
     def test_a_failed_call_is_kept_as_failed(self):
         session = Session()
-        session.finish(session.start("editPlan", {}), failed=True)
+        session.close(session.start("editPlan", {}), failed=True)
         self.assertEqual(session.read()["steps"][0]["state"], "failed")
 
     def test_listeners_hear_every_change(self):
         heard, session = [], Session()
         session.listen(lambda: heard.append(session.version))
-        session.finish(session.start("checkPlan", {"plan": "plan-aaaaaa"}), "")
+        session.close(session.start("checkPlan", {"plan": "plan-aaaaaa"}))
         self.assertEqual(heard, [1, 2])
 
     def test_another_repository_drops_the_snapshot(self):

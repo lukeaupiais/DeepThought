@@ -1,11 +1,12 @@
 {
   "name": "deepthought",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Plan changes on a map of your whole system, and watch the plan grow beside the chat.",
   "repository": "https://github.com/lukeaupiais/deepthought",
   "license": "Apache-2.0",
   "skills": "./skills/",
   "mcpServers": "./codex.mcp.json",
+  "hooks": "./hooks/hooks.json",
   "interface": {
     "displayName": "DeepThought",
     "shortDescription": "Plan changes on a live map of your system.",

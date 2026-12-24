@@ -62,7 +62,9 @@ export interface PanePicture {
 
 export interface PaneStep {
   n: number;
-  tool: string;
+  tool: string | null;
+  /** `graph` for a call to DeepThought, else what the agent did itself. */
+  kind: 'graph' | 'edit' | 'search' | 'read' | 'run' | 'plan' | 'other';
   title: string;
   state: 'running' | 'done' | 'failed';
   started: number;
@@ -70,22 +72,52 @@ export interface PaneStep {
   /** The nodes the step named, and those its reply reached. */
   at: string[];
   reached: string[];
+  /** What it named at a node, in a word: a file's name. */
+  words: Record<string, string>;
+}
+
+/** The files the agent read and wrote at a node so far. */
+export interface PaneTrail {
+  read: string[];
+  edited: string[];
 }
 
 /** `GET /api/pane/session`. */
 export interface PaneSession {
   version: number;
+  /** What the person asked for last. */
+  asked: string | null;
+  /** The agent has stopped: it is the person's turn. */
+  waiting: boolean;
   steps: PaneStep[];
+  trail: Record<string, PaneTrail>;
+}
+
+/** The steps going on now: those not over, else the latest one. */
+export function current(session: PaneSession | null): PaneStep[] {
+  if (!session || session.waiting) return [];
+  const running = session.steps.filter((s) => s.state === 'running');
+  return running.length ? running : session.steps.slice(-1);
+}
+
+/** The steps as the line under the map says them: the latest first, each once. */
+export function latest(session: PaneSession | null, most: number): PaneStep[] {
+  const out: PaneStep[] = [];
+  for (const s of [...(session?.steps ?? [])].reverse()) {
+    if (out.length === most) break;
+    if (out[out.length - 1]?.title !== s.title) out.push(s);
+  }
+  return out;
 }
 
 export type Tone = 'open' | 'done' | 'new' | 'changed' | 'plain' | 'quiet';
 
 /** How a node reads at a glance: what needs you first, then what changes. */
-export function toneOf(node: PaneNode, planned: boolean): Tone {
+export function toneOf(node: PaneNode, planned: boolean, edited = false): Tone {
   if (node.open.length) return 'open';
   if (node.changes.length && node.done) return 'done';
   if (node.new) return 'new';
-  if (node.changes.length) return 'changed';
+  if (node.changes.length || edited) return 'changed';
   return planned ? 'quiet' : 'plain';
 }
 

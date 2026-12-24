@@ -1,10 +1,10 @@
-"""What the agent asked DeepThought in this chat, step by step.
+"""What the agent did in this chat, step by step.
 
-The MCP server records each tool call here as it starts and as it ends; the
-pane (``pane.service``) reads it from another thread. A step says what the
-agent did in a few words, which plan it was on, and what it named: the
-subjects of the call, and the places (``path:line``) the reply listed. It
-holds names only, never the reply's text.
+``pane.follow`` records each step here as it starts and as it ends; the pane
+(``pane.service``) reads it. A step says what the agent
+did in a few words, which plan it was on, and what it named: the subjects of
+the call or the files and folders of the step, and the places the reply
+listed. It holds names only, never the reply's text.
 """
 
 import re
@@ -92,6 +92,18 @@ def title(tool, arguments):
     return "Looks something up"
 
 
+def request_title(text, most=90):
+    """What the person asked for, as a title: the first line of their words.
+    Apps put context under headings of its own before them."""
+    said = re.split(r"(?m)^#+ .*$", text or "")
+    for part in reversed(said):
+        for line in part.splitlines():
+            line = " ".join(line.split())
+            if line and not line.startswith("<"):
+                return line if len(line) <= most else line[: most - 1].rstrip() + "…"
+    return None
+
+
 def reply_text(value, limit=400_000):
     """All text of a tool's result, whatever shape it comes in."""
     out, size, todo = [], 0, [value]
@@ -116,9 +128,20 @@ def reply_text(value, limit=400_000):
     return "\n".join(out)
 
 
+def named_in(reply):
+    """The places and the plan a tool's reply names."""
+    text = reply_text(reply)
+    places = dict.fromkeys((m[1], int(m[2])) for m in _PLACE.finditer(text))
+    plan = _PLAN.search(text)
+    return list(places)[:PLACES_KEPT], plan and plan[0]
+
+
+# What a chat is besides its steps.
+_KEPT = ("repo", "snapshot", "plan", "asked", "waiting")
+
+
 class Session:
-    """The steps of one chat, written by the tools' thread and read by the
-    pane's. ``version`` grows with every change."""
+    """The steps of one chat. ``version`` grows with every change."""
 
     def __init__(self, clock=time.time):
         self._clock = clock
@@ -130,9 +153,12 @@ class Session:
         self.repo = None
         self.snapshot = None
         self.plan = None
+        self.asked = None  # what the person asked for last
+        self.waiting = False  # the agent has stopped and it is their turn
+        self.edited = set()  # files written in the folder since the chat began
 
     def listen(self, callback):
-        """Have ``callback()`` run after each change, on the writer's thread."""
+        """Have ``callback()`` run after each change."""
         self._listeners.append(callback)
 
     def _changed(self):
@@ -140,24 +166,93 @@ class Session:
         for callback in self._listeners:
             callback()
 
-    def start(self, tool, arguments):
-        """A call begins; returns the step to hand to ``finish``."""
-        arguments = arguments or {}
+    def _add(self, **known):
+        self._taken += 1
+        step = {
+            "n": self._taken,
+            "tool": None,
+            "kind": "graph",
+            "state": "running",
+            "plan": None,
+            "subjects": [],
+            "files": [],
+            "folders": [],
+            "names": [],
+            "places": [],
+            "started": self._clock(),
+            "ended": None,
+            **known,
+        }
+        self._steps.append(step)
+        del self._steps[:-STEPS_KEPT]
+        self.waiting = False
+        return step
+
+    def ask(self, text):
+        """The person asked for something: the agent starts on it."""
+        with self._lock:
+            self.asked = request_title(text) or self.asked
+            self.waiting = False
+            self._changed()
+
+    def rest(self):
+        """The agent has stopped: nothing it began is still going."""
+        with self._lock:
+            for step in self._steps:
+                if step["state"] == "running":
+                    step["state"], step["ended"] = "done", self._clock()
+            self.waiting = True
+            self._changed()
+
+    def begin(self, tool, described):
+        """A step of the agent outside DeepThought (``activity.describe``)."""
+        with self._lock:
+            step = self._add(tool=tool, **described)
+            self._changed()
+        return step
+
+    def end(self, step, files=(), *, failed=False):
+        """That step ended, and came back with ``files``."""
+        with self._lock:
+            step["state"] = "failed" if failed else "done"
+            step["ended"] = self._clock()
+            step["places"] = [(file, None) for file in files]
+            self._changed()
+
+    def drop(self, step):
+        """Take a step back: another one says the same better."""
+        with self._lock:
+            self._steps = [s for s in self._steps if s is not step]
+            self._changed()
+
+    def adopt(self, step):
+        """Take over a step recorded in another chat."""
         with self._lock:
             self._taken += 1
-            step = {
-                "n": self._taken,
-                "tool": tool,
-                "title": title(tool, arguments),
-                "state": "running",
-                "plan": arguments.get("plan") or None,
-                "subjects": subjects(arguments),
-                "places": [],
-                "started": self._clock(),
-                "ended": None,
-            }
+            step["n"] = self._taken
             self._steps.append(step)
-            del self._steps[:-STEPS_KEPT]
+            self.plan = step["plan"] or self.plan
+            self._changed()
+
+    def wrote(self, files):
+        """``files`` of the folder were written; says whether any is new."""
+        with self._lock:
+            if set(files) <= self.edited:
+                return False
+            self.edited |= set(files)
+            self._changed()
+        return True
+
+    def start(self, tool, arguments):
+        """A call begins; returns the step to hand to ``close``."""
+        arguments = arguments or {}
+        with self._lock:
+            step = self._add(
+                tool=tool,
+                title=title(tool, arguments),
+                plan=arguments.get("plan") or None,
+                subjects=subjects(arguments),
+            )
             repo = arguments.get("repository_id")
             if repo:
                 if repo != self.repo:
@@ -170,21 +265,39 @@ class Session:
             self._changed()
         return step
 
-    def finish(self, step, reply=None, *, failed=False):
-        """The call ended with ``reply``."""
-        text = "" if failed else reply_text(reply)
-        places = list(dict.fromkeys((m[1], int(m[2])) for m in _PLACE.finditer(text)))[
-            :PLACES_KEPT
-        ]
+    def close(self, step, places=(), plan=None, *, failed=False):
+        """The call ended, and its reply named ``places`` and ``plan``."""
         with self._lock:
             step["state"] = "failed" if failed else "done"
             step["ended"] = self._clock()
-            step["places"] = places
-            if step["tool"] == "editPlan" and not step["plan"]:
-                opened = _PLAN.search(text)
-                if opened:
-                    step["plan"] = self.plan = opened[0]
+            step["places"] = list(places)
+            if step["tool"] == "editPlan" and not step["plan"] and plan:
+                step["plan"] = self.plan = plan
             self._changed()
+
+    def dump(self):
+        """The chat as plain data another server can go on from."""
+        with self._lock:
+            return {
+                **{name: getattr(self, name) for name in _KEPT},
+                "edited": sorted(self.edited),
+                "taken": self._taken,
+                "steps": [dict(s) for s in self._steps],
+            }
+
+    @classmethod
+    def load(cls, held):
+        chat = cls()
+        for name in _KEPT:
+            setattr(chat, name, held.get(name))
+        chat.edited = set(held.get("edited") or ())
+        chat._taken = held.get("taken") or 0
+        chat._steps = list(held.get("steps") or ())
+        for step in chat._steps:
+            step["places"] = [tuple(p) for p in step["places"]]
+            if step["state"] == "running":
+                step["state"], step["ended"] = "done", step["started"]
+        return chat
 
     def read(self):
         """The session as plain data, safe to use from another thread."""
@@ -194,5 +307,8 @@ class Session:
                 "repo": self.repo,
                 "snapshot": self.snapshot,
                 "plan": self.plan,
+                "asked": self.asked,
+                "waiting": self.waiting,
+                "edited": set(self.edited),
                 "steps": [dict(s) for s in self._steps],
             }
