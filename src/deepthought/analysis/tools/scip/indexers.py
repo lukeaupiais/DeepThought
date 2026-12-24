@@ -34,7 +34,7 @@ import time
 
 from deepthought.common.path_patterns import matches_any
 from deepthought.common import scratch as scratch_directories
-from deepthought.common.memory import heavy_program
+from deepthought.common.memory import HEAVY_NEED, heavy_program
 from deepthought.common.walk import is_go_vendor
 from deepthought.analysis.adapters.languages.go.callgraph import (
     early_call_graph_running,
@@ -1472,8 +1472,10 @@ def run_indexer(
                     _running_alone() if alone else _running_beside_others(),
                     # A rerun with a larger heap is sized to the memory free
                     # when no other heavy program (another tool's Node
-                    # helper) runs, and holds them off while it runs.
-                    heavy_program(alone=alone) as declare,
+                    # helper) runs, and holds them off while it runs. A
+                    # first run starts beside others where memory has room
+                    # for both, and else once they are done.
+                    heavy_program(HEAVY_NEED, alone=alone) as declare,
                 ):
                     if alone:
                         heap = max(heap, _indexer_heap_mb() or 0)
