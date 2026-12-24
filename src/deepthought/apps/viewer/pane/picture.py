@@ -46,7 +46,7 @@ def base_picture(boxes, fold, links, homes):
         parts[file] = box
 
     nodes, contracts, lines = OrderedDict(), {}, {}
-    serves, asks = {}, {}
+    serves, asks, declares = {}, {}, {}
 
     def part(box_id):
         box = boxes.get(box_id) or {"id": box_id, "name": box_id}
@@ -65,6 +65,9 @@ def base_picture(boxes, fold, links, homes):
     for link in links:
         role = ROLES.get(link["type"])
         box = parts.get(link["source"].get("file"))
+        if role is not None and role[0] == "DEFINES":
+            contract = link["contract"].get("owner") or link["contract"]
+            declares.setdefault(link["source"].get("file"), []).append(contract["id"])
         if role is None or box is None:
             continue
         kind, into = role
@@ -121,6 +124,10 @@ def base_picture(boxes, fold, links, homes):
         "lines": drawn,
         "parts": parts,
         "contracts": contracts,
+        "declares": {
+            file: list(dict.fromkeys(c for c in held if c in nodes))
+            for file, held in declares.items()
+        },
         "boxes": boxes,
         "fold": fold,
     }
@@ -259,9 +266,10 @@ def _short(name):
     return short(name) if name else None
 
 
-def _cut(nodes, lines, focus):
-    """The nodes drawn of a large system: those in ``focus``, then what is
-    next to them, then the busiest."""
+def _cut(nodes, lines, focus, looking=frozenset()):
+    """The nodes drawn of a large system: those the plan is about (``focus``)
+    and what is next to them, or the busiest without a plan; always with the
+    ones the agent looked at."""
     if len(nodes) <= WHOLE:
         return set(nodes)
     degree, near = dict.fromkeys(nodes, 0), dict.fromkeys(nodes, 0)
@@ -272,7 +280,7 @@ def _cut(nodes, lines, focus):
     ranked = sorted(nodes, key=lambda n: (n not in focus, -near[n], -degree[n], n))
     if focus:
         ranked = [n for n in ranked if n in focus or near[n]]
-    return set(ranked[: max(MOST, len(focus & set(nodes)))])
+    return set(ranked[: max(MOST, len(focus & set(nodes)))]) | (looking & set(nodes))
 
 
 def assemble(base, export=None, homes=None, *, done=(), looking=()):
@@ -287,8 +295,11 @@ def assemble(base, export=None, homes=None, *, done=(), looking=()):
             if node is not None and node not in nodes:
                 box = base["boxes"].get(node) or {"name": node}
                 nodes[node] = {"id": node, "name": short_name(box), "group": "part"}
-    focus = {n for n in marks if n} | {n for n in looking if n in nodes}
-    shown = _cut(nodes, lines, focus)
+    for node in looking:
+        if node not in nodes and node in base["boxes"]:
+            box = base["boxes"][node]
+            nodes[node] = {"id": node, "name": short_name(box), "group": "part"}
+    shown = _cut(nodes, lines, {n for n in marks if n}, frozenset(looking))
     out = []
     for node_id in sorted(
         shown, key=lambda n: (nodes[n]["group"], nodes[n]["name"], n)

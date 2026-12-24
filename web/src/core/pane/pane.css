@@ -57,6 +57,10 @@
 .dt-lp-node.is-done .dt-lp-lid { stroke: var(--dt-lp-green); }
 .dt-lp-check circle { fill: var(--dt-lp-green); }
 .dt-lp-check path { fill: none; stroke: var(--dt-surface); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.dt-lp-node.is-seen { opacity: 1; }
+.dt-lp-node.is-seen:is(.is-plain, .is-quiet) .dt-lp-shape { stroke: color-mix(in srgb, var(--dt-lp-orange) 55%, var(--dt-edge)); }
+.dt-lp-node.is-found { opacity: 1; }
+.dt-lp-node.is-found:is(.is-plain, .is-quiet) .dt-lp-shape { fill: var(--dt-lp-orange-soft); stroke: var(--dt-lp-orange); }
 .dt-lp-node.is-here { opacity: 1; }
 .dt-lp-node.is-here .dt-lp-shape { stroke: var(--dt-lp-orange); stroke-width: 2.6; stroke-dasharray: none; }
 .dt-lp-node.is-chosen .dt-lp-shape, .dt-lp-node:focus-visible .dt-lp-shape { stroke-width: 3; }
@@ -74,6 +78,15 @@
 .dt-lp-said li.is-deleted b { text-decoration: line-through; }
 .dt-lp-said span { color: var(--dt-muted); }
 
+.dt-lp-files { list-style: none; display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 10px; padding: 0; font-size: 12px; color: var(--dt-muted); }
+.dt-lp-files li { padding: 2px 8px; border: 1px solid var(--dt-line); border-radius: 10px; }
+.dt-lp-files li.is-edited { color: var(--dt-lp-blue); border-color: var(--dt-lp-blue); background: var(--dt-lp-blue-soft); }
+
+.dt-lp-now span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
+.dt-lp-now i { flex: none; }
+.dt-lp-now span + span { color: var(--dt-muted); opacity: 0.65; padding-left: 8px; flex-shrink: 3; }
+.dt-lp-now span + span + span { opacity: 0.4; }
+.dt-lp-now em { margin-left: auto; font-style: normal; font-weight: 600; color: var(--dt-lp-orange); white-space: nowrap; }
 .dt-lp-now { display: flex; align-items: center; gap: 8px; padding: 7px 14px; font-size: 12.5px; color: var(--dt-muted); background: var(--dt-surface); border-top: 1px solid var(--dt-line); }
 .dt-lp-now i { width: 8px; height: 8px; border-radius: 50%; background: var(--dt-line); }
 .dt-lp-now.is-running { color: var(--dt-fg); }

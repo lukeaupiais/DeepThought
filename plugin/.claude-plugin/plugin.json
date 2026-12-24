@@ -1,6 +1,6 @@
 {
   "name": "deepthought",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Plan changes on a map of your whole system, and watch the plan grow beside the chat.",
   "author": { "name": "DeepThought" },
   "repository": "https://github.com/lukeaupiais/deepthought",

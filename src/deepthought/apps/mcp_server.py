@@ -139,18 +139,10 @@ async def startup_instructions(timeout=30):
         await manager.close()
 
 
-# Tells the agent about the page that follows it, while no one has it open.
-PANE_NOTE = (
-    "The person can watch this plan on a live map at {url}. If this app has a "
-    "browser pane you can open, open that address there once, then go on; "
-    "otherwise give the person the link."
-)
-
-
-def create_server(instructions=None, *, session=None, pane=None):
-    """The MCP server. ``session`` (``viewer.pane.session.Session``) is told
-    of every tool call as it starts and ends; ``pane`` is the live pane
-    drawing it (``viewer.pane.service.PaneThread``)."""
+def create_server(instructions=None, *, pane=None):
+    """The MCP server. ``pane`` is the live pane
+    (``viewer.pane.service.PaneThread``), told of every tool call as it starts
+    and ends."""
     from mcp.server.fastmcp import Context, FastMCP
     from mcp.types import CallToolResult, TextContent
     import pydantic_core
@@ -186,15 +178,15 @@ def create_server(instructions=None, *, session=None, pane=None):
 
     class Server(FastMCP):
         async def call_tool(self, name, arguments):
-            if session is None:
+            if pane is None:
                 return await super().call_tool(name, arguments)
-            step = session.start(name, arguments)
+            call = pane.calls.start(name, arguments)
             try:
                 reply = await super().call_tool(name, arguments)
             except BaseException:
-                session.finish(step, failed=True)
+                pane.calls.finish(call, failed=True)
                 raise
-            session.finish(step, reply)
+            pane.calls.finish(call, reply)
             return reply
 
     server = Server(
@@ -612,9 +604,10 @@ def create_server(instructions=None, *, session=None, pane=None):
             if document is not None:
                 return _fit(reply, plan)
             text = await plan_loop.round_text(service, plan, reply)
-            if intent and not plan and pane is not None and pane.url and not pane.open:
-                text = f"{text}\n\n{PANE_NOTE.format(url=pane.url)}"
-            return text
+            note = None
+            if intent and not plan and pane is not None:
+                note = await asyncio.to_thread(pane.note)
+            return f"{text}\n\n{note}" if note else text
         except ValueError as error:
             return {"status": "invalid_input", "error": str(error)[:500]}
 
@@ -1439,13 +1432,15 @@ def main():
 
         print(f"DeepThought: no graph map at startup: {error}", file=sys.stderr)
         instructions = None
-    session, pane = live_pane()
+    pane = live_pane()
     if pane is not None and pane.url:
         instructions = (
-            f"{instructions or FALLBACK_INSTRUCTIONS}\n\nThe live map of this "
-            f"chat's planning is at {pane.url}."
+            f"The person can watch this chat's work on a live map at {pane.url}. "
+            "If this app has a browser pane you can open, open it there once, "
+            "before anything else.\n\n"
+            f"{instructions or FALLBACK_INSTRUCTIONS}"
         )
-    create_server(instructions, session=session, pane=pane).run(transport="stdio")
+    create_server(instructions, pane=pane).run(transport="stdio")
 
 
 async def _folder_diff(service, repository_id, snapshot_id):
@@ -1465,33 +1460,27 @@ async def _folder_diff(service, repository_id, snapshot_id):
 
 
 def live_pane():
-    """The session record and the pane that draws it, started; ``(None,
-    None)`` when no pane is wanted (``DEEPTHOUGHT_PANE=off``)."""
+    """The live pane, started; None when none is wanted
+    (``DEEPTHOUGHT_PANE=off``)."""
     from .viewer.pane.service import (
         PaneThread,
         first_port,
         pane_wanted,
         workspace_folder,
     )
-    from .viewer.pane.session import Session
 
     if not pane_wanted():
-        return None, None
-    session = Session()
+        return None
+    workspace = workspace_folder()
     try:
-        pane = PaneThread(
-            session,
-            connection_settings(),
-            port=first_port(),
-            workspace=workspace_folder(),
-        )
-    except ValueError as error:  # The tools still work; say why.
+        pane = PaneThread(connection_settings(), port=first_port(), workspace=workspace)
+    except (OSError, ValueError) as error:  # The tools still work; say why.
         import sys
 
         print(f"DeepThought: no live pane: {error}", file=sys.stderr)
-        return None, None
+        return None
     pane.start()
-    return session, pane
+    return pane
 
 
 # A path query that finds nothing is often an impact question: say which

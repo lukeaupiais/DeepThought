@@ -1,7 +1,8 @@
 # DeepThought plugin
 
 A plugin that gives agents DeepThought's MCP tools (`deepthought-mcp`) and shows
-the plan they make on a live map beside the chat. It works in Claude Code (the
+what they do on a live map beside the chat: each search, file read, edit,
+command and planning step, as it happens. It works in Claude Code (the
 desktop app's Code tab and the command line), Codex (in the ChatGPT desktop app
 and the command line) and Convoy, and in any client that reads a `.mcp.json`
 plugin.
@@ -41,13 +42,22 @@ and `DEEPTHOUGHT_GRAPH` (Convoy) to their full paths.
 - **Agents and chats:** DeepThought's MCP tools, and a skill that has the agent
   plan on the map before it writes code.
 - **The live map:** a page on this computer, `http://localhost:8790/?live` (the
-  next free port for each further chat). It follows the agent's steps: what each
-  one looked at, the parts the plan changes, what is still open, the decisions,
-  and each part ticked off as its code is written. The agent opens it in the
-  app's browser pane, or you open the link. Set `DEEPTHOUGHT_PANE=off` to go
-  without, `DEEPTHOUGHT_PANE_PORT` for another first port, and
-  `DEEPTHOUGHT_WORKSPACE` when the app does not start its servers in the folder
-  you work in.
+  next free port for each further folder you work in; a folder keeps its address
+  while it can). It shows the folder's chat you last wrote in, and follows every
+  step from your first message on, with or without a plan: where the agent is
+  looking, what a search found, and the parts it edited. With a plan it also
+  shows what the plan changes, what is still open, the decisions, and each part
+  ticked off as its code is written. The agent opens it in the app's browser
+  pane, or you open the link. Set `DEEPTHOUGHT_PANE=off` to go without,
+  `DEEPTHOUGHT_PANE_PORT` for another first port, and `DEEPTHOUGHT_WORKSPACE`
+  when the app does not start its servers in the folder you work in.
+- **Hooks:** the map learns of the agent's own steps from the app. For each
+  one, the app runs `hooks/follow.py` (it needs `python3`), which passes the
+  step to the map of the chat's folder, on this computer only. The map keeps names: of
+  files, of what was searched for, the first line of your message. It keeps no
+  file's text and no command's output. Codex and ChatGPT ask you once to review
+  the hooks before they run; until you trust them (`/hooks` in the command
+  line), the map shows DeepThought's own steps only.
 - **Code (Convoy):** a System view beside the code. Convoy starts
   `deepthought-graph view --workspaces <folder>` on the folder's runner and
   frames its embedded page, which shows the open folder's system (indexing it

@@ -6,7 +6,9 @@ import { Flows } from '../Flows';
 import {
   carriers,
   clip,
+  current,
   curve,
+  latest,
   layOut,
   pillText,
   subLine,
@@ -17,6 +19,7 @@ import {
   type PanePicture,
   type PaneSession,
   type PaneStep,
+  type PaneTrail,
   type Placed,
 } from './map';
 import './pane.css';
@@ -112,7 +115,7 @@ function useSize() {
 
 /**
  * The pane beside the chat: the whole system on one map, and the agent's plan
- * growing on it. Blue is what the plan changes, red what is still open, green
+ * growing on it. Blue is what the plan or an edit changes, red what is still open, green
  * what is new or written, orange what was decided and where the agent is
  * looking now. Tapping a part shows what the plan says there.
  */
@@ -126,7 +129,10 @@ export function LivePane({ client, bridge, elk, base = '' }: LivePaneProps) {
   const lines = useMemo(() => picture?.lines ?? [], [picture]);
   const decisions = useMemo(() => picture?.decisions ?? [], [picture]);
   const plan = picture?.plan ?? null;
-  const step = session?.steps[session.steps.length - 1] ?? null;
+  const steps = useMemo(() => current(session), [session]);
+  const said = latest(session, 3);
+  const trail = session?.trail ?? NO_TRAIL;
+  const title = plan?.title ?? session?.asked ?? picture?.repo ?? 'DeepThought';
 
   // The layout only follows what is drawn and the shape of the pane, so a
   // change of colour or words never moves anything.
@@ -149,8 +155,8 @@ export function LivePane({ client, bridge, elk, base = '' }: LivePaneProps) {
   return (
     <div className="dt-lp">
       <header className="dt-lp-head">
-        <strong className="dt-lp-title" title={plan?.title}>
-          {plan?.title ?? picture?.repo ?? 'DeepThought'}
+        <strong className="dt-lp-title" title={title}>
+          {title}
         </strong>
         {plan && plan.written > 0 && (
           <span className="dt-lp-count is-written">
@@ -169,7 +175,8 @@ export function LivePane({ client, bridge, elk, base = '' }: LivePaneProps) {
             lines={lines}
             decisions={decisions}
             planned={!!plan && plan.changes > 0}
-            step={step}
+            steps={steps}
+            trail={trail}
             chosen={chosen}
             hover={hover}
             onHover={setHover}
@@ -187,6 +194,7 @@ export function LivePane({ client, bridge, elk, base = '' }: LivePaneProps) {
           </button>
           <h2>{node.name}</h2>
           <Said node={node} bridge={bridge} />
+          <Trail trail={trail[node.id]} bridge={bridge} />
           {node.group === 'part' && !node.new && (
             <Flows
               client={client}
@@ -200,9 +208,16 @@ export function LivePane({ client, bridge, elk, base = '' }: LivePaneProps) {
           )}
         </section>
       )}
-      <footer className={`dt-lp-now${step?.state === 'running' ? ' is-running' : ''}`} aria-live="polite">
+      <footer className={`dt-lp-now${!lost && session?.steps.length && !session.waiting ? ' is-running' : ''}`} aria-live="polite">
         <i />
-        <span>{lost ? 'The chat has ended' : step ? step.title : 'Waiting for the first step'}</span>
+        {lost ? (
+          <span>No chat is open here</span>
+        ) : !said.length ? (
+          <span>{session?.asked && !session.waiting ? 'Thinking' : 'Waiting for the first step'}</span>
+        ) : (
+          said.map((s) => <span key={s.n}>{s.title}</span>)
+        )}
+        {!lost && session?.waiting && <em>Your turn</em>}
       </footer>
     </div>
   );
@@ -213,6 +228,23 @@ function emptyWords(picture: PanePicture | null, error: string | null): string {
   if (!picture) return 'Reading the system…';
   if (!picture.indexed) return 'This folder is not in DeepThought yet. Ask the agent to index it.';
   return picture.nodes?.length ? 'Drawing…' : 'Nothing to draw yet';
+}
+
+const NO_TRAIL: Record<string, PaneTrail> = {};
+
+/** The files the agent wrote and read here. */
+function Trail({ trail, bridge }: { trail?: PaneTrail; bridge: HostBridge }) {
+  const files = [...(trail?.edited ?? []).map((f) => [f, true] as const), ...(trail?.read ?? []).filter((f) => !trail?.edited.includes(f)).map((f) => [f, false] as const)];
+  if (!files.length) return null;
+  return (
+    <ul className="dt-lp-files">
+      {files.map(([file, edited]) => (
+        <li key={file} className={edited ? 'is-edited' : ''} title={file} onClick={bridge.canOpenFiles ? () => bridge.openFile(file, 1) : undefined}>
+          {file.split('/').pop()}
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 function Said({ node, bridge }: { node: PaneNode; bridge: HostBridge }) {
@@ -245,14 +277,15 @@ interface MapProps {
   lines: NonNullable<PanePicture['lines']>;
   decisions: NonNullable<PanePicture['decisions']>;
   planned: boolean;
-  step: PaneStep | null;
+  steps: PaneStep[];
+  trail: Record<string, PaneTrail>;
   chosen: string | null;
   hover: string | null;
   onHover(id: string | null): void;
   onChoose(id: string): void;
 }
 
-function SystemMap({ placed, nodes, lines, decisions, planned, step, chosen, hover, onHover, onChoose }: MapProps) {
+function SystemMap({ placed, nodes, lines, decisions, planned, steps, trail, chosen, hover, onHover, onChoose }: MapProps) {
   const [view, setView] = useState({ x: 0, y: 0, zoom: 1 });
   const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const svg = useRef<SVGSVGElement>(null);
@@ -277,8 +310,8 @@ function SystemMap({ placed, nodes, lines, decisions, planned, step, chosen, hov
 
   const touched = new Set(nodes.filter((n) => n.changes.length || n.open.length).map((n) => n.id));
   const between = carriers(nodes, lines);
-  const here = new Set(step?.at ?? []);
-  const moving = travelled(step, lines);
+  const here = new Map(steps.flatMap((s) => s.at.map((id) => [id, s.words[id] ?? ''] as const)));
+  const found = new Set(steps.flatMap((s) => s.reached));
   return (
     <svg
       ref={svg}
@@ -327,8 +360,8 @@ function SystemMap({ placed, nodes, lines, decisions, planned, step, chosen, hov
           return route && <path key={`${d.id}>${id}`} d={curve(route)} className={`dt-lp-about${hover && hover !== d.id && hover !== id ? ' is-quiet' : ''}`} />;
         }),
       )}
-      {step &&
-        moving.map((m) => {
+      {steps.flatMap((step) =>
+        travelled(step, lines).map((m) => {
           const d = curve(placed.routes.get(m.id) ?? []);
           return (
             d && (
@@ -337,18 +370,22 @@ function SystemMap({ placed, nodes, lines, decisions, planned, step, chosen, hov
               </circle>
             )
           );
-        })}
+        }),
+      )}
       {nodes.map((n) => {
         const at = placed.nodes.get(n.id);
         if (!at) return null;
-        const tone = toneOf(n, planned && !between.has(n.id));
+        const tone = toneOf(n, planned && !between.has(n.id), !!trail[n.id]?.edited.length);
         // A drum's words sit under its lid.
         const mid = at.height / 2 + (n.group === 'data' ? 4 : 0);
-        const sub = subLine(n, Math.floor((at.width - 14) / 5.9));
+        const room = Math.floor((at.width - 14) / 5.9);
+        // Where the agent is now, the file it is at; else what the plan says.
+        const sub = clip(here.get(n.id) || '', room) || subLine(n, room);
+        const now = here.has(n.id) ? ' is-here' : found.has(n.id) ? ' is-found' : trail[n.id] ? ' is-seen' : '';
         return (
           <g
             key={n.id}
-            className={`dt-lp-node is-${tone} is-${n.group}${here.has(n.id) ? ' is-here' : ''}${chosen === n.id ? ' is-chosen' : ''}`}
+            className={`dt-lp-node is-${tone} is-${n.group}${now}${chosen === n.id ? ' is-chosen' : ''}`}
             style={{ transform: `translate(${at.x}px, ${at.y}px)` }}
             tabIndex={0}
             role="button"
