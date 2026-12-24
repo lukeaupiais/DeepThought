@@ -27,6 +27,8 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from deepthought.planning.overlay import new_file
+
 from ..changes.live import changed_between, resolve_ref, watched_files
 from ..changes.workspaces import repository_name
 from ..server import _LOOPBACK, MAX_REQUEST_BYTES, ViewServer, _headers, _json
@@ -261,16 +263,22 @@ class Pane:
 
     async def _read_written(self):
         key, export, _, spans, declared = self._plan
-        nodes = [
-            (step_id(n.get("reason")), n)
-            for n in (export.get("layer") or {}).get("nodes") or ()
-            if n.get("role") in ("changed", "added", "deleted")
-        ]
+        steps = {s.get("id"): s for s in export.get("steps") or ()}
+        nodes = []
+        for n in (export.get("layer") or {}).get("nodes") or ():
+            if n.get("role") in ("changed", "added", "deleted"):
+                ident = step_id(n.get("reason"))
+                step = steps.get(ident) or {}
+                path = new_file(step) if n["role"] == "added" else None
+                # Code in a new file is written once a line names it; a new
+                # file, once it is there.
+                whole = path and f"/{path}".endswith(f"/{step.get('name')}")
+                nodes.append((ident, {**n, "new_file": path} if whole else n))
         files = {n["file"] for _, n in nodes if n.get("file")}
         if files and not any((self.workspace / f).exists() for f in files):
             return set()  # The plan is about another folder.
         commit = await self.views.commit_of(key[0], key[1])
-        diff = await asyncio.to_thread(_diff, self.workspace, commit)
+        diff = await asyncio.to_thread(working_diff, self.workspace, commit)
         return written(nodes, diff, spans, declared)
 
 
@@ -285,7 +293,9 @@ def part_of(base, homes, file):
     return base["fold"].get(home["qualified_name"], home["qualified_name"])
 
 
-def _diff(workspace, commit):
+def working_diff(workspace, commit):
+    """What the checkout ``workspace`` changes since ``commit``, or since its
+    HEAD when it does not hold that commit."""
     from deepthought.planning.edit_check import working_copy_diff
 
     top = subprocess.run(

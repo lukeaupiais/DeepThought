@@ -54,5 +54,17 @@ class WrittenTests(unittest.TestCase):
         steps = [step("LateFee", "added"), step("Late", "added"), step("load", "added")]
         self.assertEqual(written(steps, DIFF, {}, {}), {"LateFee"})
 
+    def test_a_whole_file_is_written_once_it_is_edited_or_there(self):
+        def whole(key, path, **more):
+            return key, {"key": key, "role": "added", "name": path, **more}
+
+        steps = [
+            step("e1", name="app/store.x", file="app/store.x"),
+            step("e2", name="app/other.x", file="app/other.x"),
+            whole("e3", "002.x", new_file="db/002.x"),
+            whole("e4", "003.x", new_file="db/003.x"),
+        ]
+        self.assertEqual(written(steps, DIFF, {}, {}), {"e1", "e3"})
+
     def test_no_edits_carry_out_nothing(self):
         self.assertEqual(written([step("a", "added")], "", {}, {}), set())

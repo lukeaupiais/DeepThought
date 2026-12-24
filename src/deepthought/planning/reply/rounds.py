@@ -27,6 +27,7 @@ import re
 
 from ...query import answer_format as fmt
 from ...query import blast_radius as br
+from .. import overlay
 
 # Places listed per section of the first picture before the rest is cut.
 _PICTURE_MOST = 6
@@ -1069,11 +1070,7 @@ async def _named_beside(service, plan, step):
     """For a step that adds a new file: the code that names the files
     already in that folder (a list of migrations, an embed pattern, a
     loader), which a new file there may need to join."""
-    note = str(step.get("note") or "")
-    if not note.startswith("in new file "):
-        return []
-    path = note[len("in new file "):].split(":", 1)[0].strip()
-    folder = path.rpartition("/")[0]
+    folder = (overlay.new_file(step) or "").rpartition("/")[0]
     if not folder:
         return []
     rows = await _read(

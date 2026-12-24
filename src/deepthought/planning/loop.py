@@ -7407,9 +7407,7 @@ async def _edit_plan(
                 # target with a file name is the same new file.
                 path = in_folder or c.get("target")
                 c.pop("target", None)
-                c["note"] = f"in new file {path}" + (
-                    f": {c['note']}" if c.get("note") else ""
-                )
+                c["note"] = ov.new_file_note(path, c.get("note"))
             if c["op"] == "add" and "uses" not in c:
                 # New code that does what existing code already does
                 # elsewhere leaves the old way behind: what it will use
@@ -9249,6 +9247,34 @@ async def conform_plan(service, plan, after_snapshot, branch="draft"):
     exported = await export_plan(service, plan, branch)
     out["decisions"] = await check_decisions(service, exported, after_snapshot)
     return out
+
+
+async def implementation_edits(service, plan, branch="draft"):
+    """The plan as the edits its implementation is checked against
+    (``gate.gate_plan``): ``(repository, snapshot, {"title", "edits"})``."""
+    record = await _load(service, plan, branch)
+    changes = _changes(record)
+    edits = []
+    for c in changes:
+        edit = ov.session_edit(c, ov.proposed_names(changes))
+        if edit is None and c["op"] == "add":
+            # Code in a file that does not exist yet has no place to walk
+            # from, but the check still names it.
+            edit = {
+                "id": c["id"],
+                "op": "add",
+                "target": ov.new_file(c) or c["name"],
+                **({"note": c["note"]} if c.get("note") else {}),
+            }
+        if edit is not None:
+            edits.append(edit)
+    if not edits:
+        raise ValueError(f"plan {plan!r} has no step to check")
+    return (
+        record["repo_url"],
+        record["snapshot_id"],
+        {"title": record["title"], "edits": edits},
+    )
 
 
 async def log_plan(service, plan, branch="draft"):
