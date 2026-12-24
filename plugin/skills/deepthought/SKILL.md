@@ -25,4 +25,4 @@ follows your steps on a live map in this app's browser pane.
    A real choice of behaviour is the person's: ask them.
 4. **Write the code** once the plan is agreed. The map ticks each part off as
    you save.
-5. **Check it** with `checkPlanImplementation`, and fix what it lists.
+5. **Check it** with `checkPlanImplementation(plan=...)`, and fix what it lists.

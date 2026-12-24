@@ -114,6 +114,20 @@ class PlanTests(unittest.TestCase):
         new = next(n for n in picture["nodes"] if n.get("new"))
         self.assertEqual((new["name"], new["group"]), ("refunds", "data"))
 
+    def test_a_new_file_sits_on_the_part_holding_its_folder(self):
+        nodes = [
+            node("test_m.x", None, "e1", role="added"),
+            node("001.x", None, "e2", role="added"),
+        ]
+        steps = [
+            {"id": "e1", "note": "in new file mail/tests/test_m.x: tests"},
+            {"id": "e2", "note": "in new file db/001.x"},
+        ]
+        picture = assemble(base(), export(nodes, steps=steps), HOMES)
+        by_id = {n["id"]: n for n in picture["nodes"]}
+        self.assertEqual(by_id["mail"]["changes"][0]["file"], "mail/tests/test_m.x")
+        self.assertIn("new:001.x", by_id)
+
     def test_open_places_are_what_the_report_lists(self):
         places = [
             {"file": "pay/m.x", "name": "Charge", "line": 1, "open": True},

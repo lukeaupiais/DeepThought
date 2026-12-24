@@ -9,7 +9,8 @@ A step is written once the diff touches what it names:
 - code: a changed line lies in the declaration;
 - a table or another contract: a change in a file declaring it (or a new file
   beside one, a migration) has the contract's name in it;
-- something new: an added line has its name in it.
+- a whole file: the diff edits it, or adds it when it is new;
+- something else new: an added line has its name in it.
 
 It reads line ranges and whole words only, so it is the same for every
 language.
@@ -62,9 +63,10 @@ def written(nodes, diff, spans, declared):
     """The ids of the steps ``diff`` carries out.
 
     ``nodes`` pairs a step id with what its layer node is
-    (``{"key", "role", "name", "file", "line"}``); ``spans`` gives the first
-    and last line of a node's declaration, by key; ``declared`` the files
-    declaring a contract, by key."""
+    (``{"key", "role", "name", "file", "line"}``, and ``new_file`` the path of
+    a file the step adds as a whole); ``spans`` gives the first and last line
+    of a node's declaration, by key; ``declared`` the files declaring a
+    contract, by key."""
     if not (diff or "").strip():
         return set()
     changed = {}
@@ -79,7 +81,11 @@ def written(nodes, diff, spans, declared):
         if step is None or step in done:
             continue
         name = _word(node.get("name"))
-        if node["role"] == "added":
+        if node.get("new_file"):
+            hit = node["new_file"] in hunks or node["new_file"] in created
+        elif node["key"] not in declared and node.get("name") == node.get("file"):
+            hit = node.get("file") in hunks
+        elif node["role"] == "added":
             hit = name and any(
                 name.search(line)
                 for held in hunks.values()

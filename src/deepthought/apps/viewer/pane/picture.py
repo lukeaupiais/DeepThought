@@ -18,6 +18,8 @@ Nothing here knows a language, a framework or a naming convention.
 
 from collections import OrderedDict
 
+from deepthought.planning.overlay import new_file
+
 from ..maps.architecture import short_name
 from ..maps.data import ROLES
 from ..maps.scope import home_component
@@ -146,6 +148,18 @@ def step_id(reason):
     return words[1] if len(words) == 2 and words[0] == "step" else None
 
 
+def beside(parts, path):
+    """The part holding the files nearest a new file at ``path``: the one
+    part of its folder, else of the folder above; None when several are."""
+    folder = path.rpartition("/")[0]
+    while folder:
+        held = {box for file, box in parts.items() if file.startswith(folder + "/")}
+        if held:
+            return next(iter(held)) if len(held) == 1 else None
+        folder = folder.rpartition("/")[0]
+    return None
+
+
 def _new_node_kind(step):
     """What an added thing is drawn as when no part holds it."""
     return (step or {}).get("kind") or "new"
@@ -195,6 +209,10 @@ def plan_marks(base, export, homes, *, done=()):
             "done": ident in done if ident else False,
         }
         node = base["contracts"].get(n["key"]) or parts.get(n.get("file"))
+        path = new_file(steps.get(ident) or {}) if role == "added" else None
+        if node is None and path:
+            change["file"] = path
+            node = beside(parts, path)
         if node is None:
             # Nothing drawn holds it: a new table or service is a node of its
             # own; a change to something not drawn is only counted.

@@ -682,22 +682,25 @@ def create_server(instructions=None, *, session=None, pane=None):
 
     @server.tool()
     async def checkPlanImplementation(
-        edits: list[dict],
-        repository_id: str,
-        snapshot_id: str,
         ctx: Context,
+        plan: str | None = None,
+        edits: list[dict] | None = None,
+        repository_id: str | None = None,
+        snapshot_id: str | None = None,
         diff: str = "",
         title: str | None = None,
         max_elements: Annotated[int, Field(ge=1, le=500)] = 50,
     ) -> dict:
         """Check code written for a plan against that plan.
 
-        ``edits`` is the plan, as for checkPlan. ``diff`` is the
-        implementation as a unified diff against the snapshot's source
-        (paths relative to the repository root, as `git diff` writes them).
-        With no diff and a workspace configured, the implementation is the
-        workspace's edits since its HEAD commit. Each changed line is
-        mapped to the innermost declaration of the snapshot that holds it.
+        ``plan`` is the id editPlan gave: nothing else is needed. For a
+        plan written elsewhere give ``edits``, ``repository_id`` and
+        ``snapshot_id`` instead. ``diff`` is the implementation as a unified
+        diff against the snapshot's source (paths relative to the repository
+        root, as `git diff` writes them); without it, the implementation is
+        what the folder you work in changes, new files included. Each changed
+        line is mapped to the innermost declaration of the snapshot that
+        holds it.
 
         ``planned_not_done`` lists edits whose target the diff leaves as it
         was; ``done_not_planned`` lists changed declarations and files no
@@ -710,10 +713,27 @@ def create_server(instructions=None, *, session=None, pane=None):
         the snapshot did not analyze, or a compiler check that did not cover
         every file) or ``invalid_plan``.
         """
+        from ..planning import loop as plan_loop
+
         workspace = workspace_setting()
+        service = ctx.request_context.lifespan_context
         try:
-            return await ctx.request_context.lifespan_context.gate_plan(
-                {"title": title, "edits": edits},
+            if plan:
+                (
+                    repository_id,
+                    snapshot_id,
+                    planned,
+                ) = await plan_loop.implementation_edits(service, plan)
+            elif edits and repository_id and snapshot_id:
+                planned = {"title": title, "edits": edits}
+            else:
+                raise ValueError(
+                    "give plan, or edits with repository_id and snapshot_id"
+                )
+            if not diff.strip() and workspace is None:
+                diff = await _folder_diff(service, repository_id, snapshot_id)
+            return await service.gate_plan(
+                planned,
                 diff,
                 repository_id,
                 snapshot_id=snapshot_id,
@@ -1426,6 +1446,22 @@ def main():
             f"chat's planning is at {pane.url}."
         )
     create_server(instructions, session=session, pane=pane).run(transport="stdio")
+
+
+async def _folder_diff(service, repository_id, snapshot_id):
+    """What the folder the agent works in changes since the commit the
+    snapshot was read from."""
+    from .viewer.pane.service import working_diff, workspace_folder
+
+    folder = workspace_folder()
+    if folder is None:
+        raise ValueError("no folder to read edits from: give diff")
+    described = await service.describe_snapshot(repository_id, snapshot_id=snapshot_id)
+    commits = (described["items"] or [{}])[0].get("commits") or [None]
+    diff = await asyncio.to_thread(working_diff, folder, commits[-1])
+    if not diff.strip():
+        raise ValueError(f"{folder} has no edits to check")
+    return diff
 
 
 def live_pane():

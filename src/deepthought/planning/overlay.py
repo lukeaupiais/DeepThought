@@ -120,6 +120,23 @@ def proposed_names(steps):
     return names
 
 
+_IN_NEW_FILE = "in new file "
+
+
+def new_file_note(path, note=None):
+    """The note of a step whose code goes in a file that does not exist yet."""
+    return f"{_IN_NEW_FILE}{path}" + (f": {note}" if note else "")
+
+
+def new_file(step):
+    """The file a step adds its code in, when the snapshot has no such file
+    (``new_file_note``), or None."""
+    note = str(step.get("note") or "")
+    if not note.startswith(_IN_NEW_FILE):
+        return None
+    return note[len(_IN_NEW_FILE) :].split(":", 1)[0].strip() or None
+
+
 def session_edit(c, proposed):
     """The plan-session edit whose walk gives the change's impact, or None
     when only the overlay holds it (a link from code that does not exist
