@@ -870,6 +870,36 @@ class CallgraphToolTests(unittest.TestCase):
         # The repository's own go.mod is left as it was.
         self.assertNotIn("replace", (Path(self.root) / "app/go.mod").read_text())
 
+    def test_a_module_naming_no_sibling_is_checked_in_the_committed_go_work(self):
+        _write(
+            self.root,
+            {
+                "go.work": "go 1.21\n\nuse (\n\t./app\n\t./shared\n)\n",
+                "shared/go.mod": "module example.com/shared\n\ngo 1.21\n",
+                "shared/shared.go": (
+                    "package shared\n\n"
+                    "type Shape interface{ Area() int }\n\n"
+                    "type Square struct{}\n\n"
+                    "func (Square) Area() int { return 1 }\n\n"
+                    "func New() Shape { return Square{} }\n"
+                ),
+                "app/go.mod": "module example.com/app\n\ngo 1.21\n",
+                "app/main.go": (
+                    "package main\n\n"
+                    'import "example.com/shared"\n\n'
+                    "func main() { _ = shared.New().Area() }\n"
+                ),
+            },
+        )
+        calls, failures = dynamic_calls(
+            self.root, {"app": ["."], "shared": ["."]}, _pinned()
+        )
+        self.assertEqual(failures, {})
+        self.assertEqual(
+            [(c.file, c.line, c.callee_file, c.callee_line) for c in calls],
+            [("app/main.go", 5, "shared/shared.go", 7)],
+        )
+
     def test_a_program_whose_inputs_are_unchanged_is_not_run_again(self):
         binary = _pinned()
         cache = tempfile.mkdtemp()

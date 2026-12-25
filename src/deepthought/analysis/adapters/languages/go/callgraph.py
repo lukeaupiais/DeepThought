@@ -237,7 +237,8 @@ def admits(free, resident, share=WORKER_MEMORY_BYTES):
 def joined_modules(root, modules, go, scratch):
     """{module directory: modfile} for each of ``modules`` (directories
     relative to ``root`` holding a go.mod) that requires another module the
-    repository holds: a copy of its go.mod in ``scratch`` replacing each
+    repository holds, or that a committed go.work uses (it may name no
+    sibling it imports): a copy of its go.mod in ``scratch`` replacing each
     held module with the repository's own directory, as the ``go.work`` a
     developer joins the repository's modules with does (often generated,
     not committed), with what that needs downloaded
@@ -246,6 +247,7 @@ def joined_modules(root, modules, go, scratch):
     lacks what the sibling's code beside it declares. A vendored module
     builds from its vendor directory and is left as it is."""
     from deepthought.common.walk import is_go_vendor
+    from .dependencies import committed_workspace
     from .facts import download, held_modules, module_files, module_path
 
     root = Path(root)
@@ -264,9 +266,11 @@ def joined_modules(root, modules, go, scratch):
             for verb, tokens in _go_directives(text)
             if verb == "require" and tokens
         }
-        if not any(p in held and p != own for p in required):
-            continue
         if is_go_vendor(root / module / "vendor"):
+            continue
+        if not any(
+            p in held and p != own for p in required
+        ) and not committed_workspace(go, root, module):
             continue
         place = Path(scratch) / (module or "_root")
         place.mkdir(parents=True, exist_ok=True)

@@ -29,7 +29,7 @@ import shutil
 import subprocess
 import tempfile
 
-from deepthought.common.memory import heavy_program
+from deepthought.common.memory import available_memory, heavy_program
 
 JELLY_PACKAGE = "@cs-au-dk/jelly"
 JELLY_VERSION = "0.13.0"
@@ -53,27 +53,6 @@ JELLY_MEMORY_SHARE = 0.6
 _MINIMUM_HEAP_MB = 512
 
 
-def _available_mb():
-    """Megabytes this process can still allocate: the kernel's
-    MemAvailable, lowered to the room left under a cgroup v2 memory limit
-    (a container's); None where neither is known."""
-    found = []
-    try:
-        for line in Path("/proc/meminfo").read_text().splitlines():
-            if line.startswith("MemAvailable:"):
-                found.append(int(line.split()[1]) // 1024)
-    except (OSError, ValueError, IndexError):
-        pass
-    try:
-        limit = Path("/sys/fs/cgroup/memory.max").read_text().strip()
-        used = Path("/sys/fs/cgroup/memory.current").read_text().strip()
-        if limit != "max":
-            found.append((int(limit) - int(used)) // 1048576)
-    except (OSError, ValueError):
-        pass
-    return min(found) if found else None
-
-
 def jelly_environment(environ=None, share=None):
     """The environment Jelly runs in: Node's heap limit set to a share of
     the memory free now, so a project too large for the machine ends Jelly
@@ -86,12 +65,12 @@ def jelly_environment(environ=None, share=None):
     found = _HEAP_FLAG.findall(options)
     if found and share is None:
         return environ
-    available = _available_mb()
+    available = available_memory()
     if available is None:
         return environ
     heap = max(
         _MINIMUM_HEAP_MB,
-        int(available * (JELLY_MEMORY_SHARE if share is None else share)),
+        int(available * (JELLY_MEMORY_SHARE if share is None else share)) >> 20,
     )
     if found and int(found[-1]) >= heap:
         return environ

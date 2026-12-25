@@ -323,6 +323,49 @@ class IndexedModulesTest(_ProxyTest):
         self.assertEqual(run["status"], "indexed", run["detail"])
         self.assertFalse((root / "go.work.sum").exists())
 
+    def test_modules_are_indexed_in_the_go_work_the_repository_commits(self):
+        # api requires no sibling, and parts is out of step with what shared
+        # requires: neither loads outside the go.work.
+        root = self.base / "work"
+        shared = "module example.com/shared\n\ngo 1.21\n"
+        write(
+            root,
+            {
+                "go.work": "go 1.21\n\nuse (\n\t./api\n\t./parts\n\t./shared\n"
+                "\t./gone\n)\n",
+                "shared/go.mod": shared + "\nrequire example.com/dep v1.0.0\n",
+                "shared/shared.go": 'package shared\n\nimport "example.com/dep"\n\n'
+                "func Say() string { return dep.Hello() }\n",
+                "parts/go.mod": "module example.com/parts\n\ngo 1.21\n\n"
+                "require example.com/shared v0.0.0\n\n"
+                "replace example.com/shared => ../shared\n",
+                "parts/bill/bill.go": "package bill\n\n"
+                'import "example.com/shared"\n\n'
+                "func Bill() string { return shared.Say() }\n",
+                "api/go.mod": "module example.com/api\n\ngo 1.21\n",
+                "api/main.go": 'package main\n\nimport "example.com/parts/bill"\n\n'
+                "func main() { println(bill.Bill()) }\n",
+            },
+        )
+        before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        report = self.index_all(root)
+        self.assertEqual(report["uncovered"], 0, report["coverage"])
+        from deepthought.analysis.tools.scip.proto import scip_pb2
+
+        used = {}
+        for run in report["runs"]:
+            self.assertTrue(run["dependencies"]["joined"])
+            index = scip_pb2.Index()
+            index.ParseFromString(Path(run["index"]).read_bytes())
+            used[run["module"]] = {
+                o.symbol for d in index.documents for o in d.occurrences
+            }
+        self.assertTrue(any(s.endswith("shared`/Say().") for s in used["parts"]))
+        self.assertTrue(any(s.endswith("parts/bill`/Bill().") for s in used["api"]))
+        # The workspace is left as it was, with no go.work.sum written.
+        after = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        self.assertEqual(after, before)
+
     def test_a_failed_download_is_named_on_each_file(self):
         _, report, run, _ = self.index("example.com/missing")
         self.assertEqual(run["dependencies"]["status"], "failed")

@@ -229,6 +229,42 @@ class IndexersTest(unittest.TestCase):
         # Files inside a virtual environment are not workspace sources.
         self.assertNotIn("env/site.py", report["coverage"])
 
+    def test_only_the_files_the_analysis_reads_are_indexed(self):
+        for name, text in {
+            "app/tsconfig.json": "{}",
+            "app/main.ts": "export {};\n",
+            "old/tsconfig.json": "{}",
+            "old/main.ts": "export {};\n",
+            "old/loose.js": "\n",
+            # A git worktree: a second copy of the same code.
+            "trees/fix/.git": "gitdir: elsewhere\n",
+            "trees/fix/tsconfig.json": "{}",
+            "trees/fix/main.ts": "export {};\n",
+        }.items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        languages = ("typescript", "javascript")
+        report = indexers.index_workspace(
+            self.root, self.out, languages=languages, environ={"PATH": ""}
+        )
+        self.assertEqual(
+            sorted(report["coverage"]), ["app/main.ts", "old/loose.js", "old/main.ts"]
+        )
+        self.assertEqual(
+            [r.get("module") for r in report["runs"]], [None, "app", "old"]
+        )
+        report = indexers.index_workspace(
+            self.root,
+            self.out,
+            languages=languages,
+            environ={"PATH": ""},
+            exclude=("old/*",),
+        )
+        self.assertEqual(sorted(report["coverage"]), ["app/main.ts"])
+        self.assertEqual([r.get("module") for r in report["runs"]], [None, "app"])
+        self.assertEqual(report["uncovered"], 1)
+
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_scip_python_runs_without_its_second_whole_program_check(self):
         # The pinned bundle's statement that marks every project file dirty
@@ -1224,7 +1260,7 @@ class IndexersTest(unittest.TestCase):
         started = []
         lock = threading.Lock()
 
-        def listed(root, module, platform, environ=None):
+        def listed(root, module, platform, environ=None, tags=(), workfile=None):
             with lock:
                 started.append(platform)
             time.sleep(0.05 if platform == "a/1" else 0.01)
