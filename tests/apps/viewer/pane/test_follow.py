@@ -58,6 +58,29 @@ class ChatsTests(unittest.TestCase):
         self.assertEqual({s for _, s in self.steps()}, {"done"})
         self.assertTrue(self.chats.front.read()["waiting"])
 
+    def test_a_command_that_writes_files_is_an_edit_of_them(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.here, check=True)
+        os.utime(self.here / "a.go", (1000, 1000))
+        given = {"tool_input": {"command": "python make.py a.go"}}
+        self.chats.take(self.tool("PreToolUse", "1", **given), claim=True)
+        self.assertEqual(self.steps(), [("Runs python make.py a.go"[:40], "running")])
+        (self.here / "b.go").write_text("x")
+        self.chats.take(self.tool("PostToolUse", "1", **given))
+        (step,) = self.chats.front.read()["steps"]
+        self.assertEqual((step["title"], step["kind"]), ("Edits b.go", "edit"))
+        self.assertEqual((step["files"], step["places"]), (["b.go"], [("a.go", None)]))
+        # One that wrote nothing stays what it was.
+        os.utime(self.here / "b.go", (1000, 1000))
+        for name in ("PreToolUse", "PostToolUse"):
+            self.chats.take(self.tool(name, "2", **given))
+        self.assertEqual(self.chats.front.read()["steps"][-1]["kind"], "run")
+
+    def test_an_app_step_with_nothing_to_say_is_left_out(self):
+        for name in ("PreToolUse", "PostToolUse"):
+            taken = self.chats.take(self.tool(name, "1", tool_input={}), claim=True)
+            self.assertTrue(taken)
+        self.assertEqual(self.steps(), [])
+
     def test_an_end_that_comes_before_its_start_is_one_step(self):
         look = {"tool_input": {"command": "cat a.go"}}
         self.chats.take(self.tool("PostToolUse", "1", **look), claim=True)

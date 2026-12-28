@@ -66,6 +66,10 @@ indexed one, read every second or two while the map is open. A tick says the
 planned code was edited, not that the edit is right: that is what
 `checkPlanImplementation` is for.
 
+When the agent changes files with a command or a script, the files Git sees as
+written while it ran count as edited. App steps that name no place and say
+nothing, such as closing a turn, are left out.
+
 A file is drawn at the part it belongs to. A schema or a migration outside
 every part is drawn at the tables it declares or the edit names. Steps outside
 the folder show in the bottom line only.
