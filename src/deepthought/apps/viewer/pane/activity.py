@@ -12,6 +12,7 @@ the workspace. Only names are kept, never a file's text or a command's output.
 
 import re
 import shlex
+import subprocess
 from functools import lru_cache
 from pathlib import Path
 
@@ -129,6 +130,22 @@ def _commands(text):
     return simple
 
 
+def _redirected(words):
+    """The words of a command without its redirections, and the file it
+    writes its output to, if any."""
+    kept, target, i = [], None, 0
+    while i < len(words):
+        if words[i].strip("<>&"):
+            kept.append(words[i])
+            i += 1
+            continue
+        into = words[i + 1] if i + 1 < len(words) else ""
+        if words[i] in (">", ">>") and into and not into.startswith("/dev/"):
+            target = into
+        i += 2
+    return kept, target
+
+
 def _clip(text, most=WORDS):
     text = " ".join(text.split())
     return text if len(text) <= most else text[: most - 1].rstrip() + "…"
@@ -137,6 +154,10 @@ def _clip(text, most=WORDS):
 def _named(paths):
     names = [p.rstrip("/").rsplit("/", 1)[-1] for p in paths]
     return names[0] + (f" +{len(names) - 1}" if len(names) > 1 else "")
+
+
+def edit_title(files):
+    return f"Edits {_named(files)}"
 
 
 def _strings(value):
@@ -168,7 +189,7 @@ def _command(step, text):
     """The title and kind of a command line."""
     kinds, title = [], None
     for command in _commands(text):
-        program, words = command[0], command[1:]
+        program, (words, target) = command[0], _redirected(command[1:])
         if program == "cd":
             held = [w for w in words if not w.startswith("-")]
             if held:
@@ -184,15 +205,19 @@ def _command(step, text):
         found = step.add(plain[1:] if program in _PATTERN_FIRST else plain)
         if program in _IN_PLACE and found and any(w.startswith("-i") for w in words):
             kind = "edit"
+        elif target:
+            kind = "run"
         said = None
         if kind == "edit":
-            said = f"Edits {_named(found)}"
+            said = edit_title(found)
         elif kind == "search" and program in _PATTERN_FIRST and plain:
             said = f"Searches {_clip(plain[0], 32)}"
         elif kind == "search":
             said = f"Looks in {_named(found)}" if found else "Looks through the files"
         elif kind == "read" and found:
             said = f"Reads {_named(found)}"
+        elif target:
+            said = f"Writes {_named([target])}"
         elif kind == "run":
             said = f"Runs {_clip(' '.join([program, *plain[:2]]), 40)}"
         kinds.append(kind)
@@ -228,12 +253,17 @@ def _names(value):
     for text in _strings(value):
         if _PATCH_FILE.search(text):
             texts += [w[1:] for w in text.splitlines() if w[:1] in ("+", "-")]
-    return dict.fromkeys(n for t in texts for n in re.findall(r"[^\W\d]\w*", t))
+    return _words("\n".join(texts))
 
 
-def describe(tool, value, cwd, workspace):
+def _words(text):
+    return dict.fromkeys(re.findall(r"[^\W\d]\w*", text))
+
+
+def describe(value, cwd, workspace):
     """One step as ``{title, kind, files, folders, names}``. ``kind`` is ``edit``,
-    ``search``, ``read``, ``run``, ``plan`` or ``other``."""
+    ``search``, ``read``, ``run``, ``plan`` or ``other``. None for a step that
+    has nothing to say: no place, no text, only its tool's name."""
     value = value if isinstance(value, dict) else {"command": value}
     step = _Step(cwd, workspace)
     command = value.get("command", value.get("cmd"))
@@ -244,38 +274,36 @@ def describe(tool, value, cwd, workspace):
     patched = list(dict.fromkeys(f for t in texts for f in _PATCH_FILE.findall(t)))
     given = [s for name in _PATH for s in _strings(value.get(name))]
     listed = _listed(value)
+    said = value.get("description") or value.get("title")
+    said = _clip(said) if isinstance(said, str) else ""
     if patched:
         step.add(patched, there=False)
-        title, kind = f"Edits {_named(patched)}", "edit"
+        title, kind = edit_title(patched), "edit"
     elif command:
         title, kind = _command(step, command)
+        if kind == "run":  # The agent's own words say what it is for.
+            title = said or title
     elif given and any(name in value for name in _EDIT_TEXT):
         step.add(given, there=False)
-        title, kind = f"Edits {_named(given)}", "edit"
+        title, kind = edit_title(given), "edit"
     elif any(isinstance(value.get(n), str) for n in _PATTERN):
         step.add(given)
-        said = next(value[n] for n in _PATTERN if isinstance(value.get(n), str))
-        title, kind = f"Searches {_clip(said, 32)}", "search"
+        wanted = next(value[n] for n in _PATTERN if isinstance(value.get(n), str))
+        title, kind = f"Searches {_clip(wanted, 32)}", "search"
     elif listed:
         now = next((i for i in listed if i["status"] == "in_progress"), listed[0])
-        said = next(
+        doing = next(
             (now[k] for k in ("activeForm", "content", "step") if now.get(k)), ""
         )
-        title, kind = _clip(str(said)) or "Plans its work", "plan"
+        title, kind = _clip(str(doing)) or "Plans its work", "plan"
     elif given:
         step.add(given)
         title, kind = f"Reads {_named(given)}", "read"
+    elif said:
+        title, kind = said, "other"
     else:
-        said = value.get("description") or value.get("title")
-        words = re.sub(r"[_\W]+", " ", str(tool or "").rsplit("__", 1)[-1])
-        words = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", words).strip().lower()
-        title = (
-            _clip(said)
-            if isinstance(said, str) and said
-            else f"Uses {words or 'a tool'}"
-        )
-        kind = "other"
-    names = _names(value) if kind == "edit" else ()
+        return None
+    names = _names(value) if kind == "edit" else _words(command)
     return {
         "title": title,
         "names": list(names)[:NAMES_KEPT],
@@ -297,6 +325,42 @@ def reached(kind, reply, cwd, workspace):
         held = place(word, cwd, workspace)
         if held and not held[1]:
             found[held[0]] = True
+            if len(found) >= FILES_KEPT:
+                break
+    return list(found)
+
+
+def written(cwd, workspace, since):
+    """The files of the workspace written after ``since`` (seconds since the
+    epoch) that Git sees as changed or new: what a command changed, whatever
+    program it ran. A file Git ignores or that is not text does not count."""
+    top = _checkout(str(cwd or workspace)) or _checkout(str(workspace))
+    if top is None:
+        return []
+    try:
+        listed = subprocess.run(
+            ["git", "ls-files", "-z", "-m", "-o", "--exclude-standard"],
+            cwd=top,
+            capture_output=True,
+            timeout=5,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    found = {}
+    for raw in listed.split(b"\0"):
+        path = top / raw.decode("utf-8", "surrogateescape")
+        try:
+            if not raw or not path.is_file() or path.stat().st_mtime < since:
+                continue
+            with path.open("rb") as text:
+                if b"\0" in text.read(8192):
+                    continue
+        except OSError:
+            continue
+        name = _relative(path, Path(workspace))
+        if name is not None:
+            found[name] = True
             if len(found) >= FILES_KEPT:
                 break
     return list(found)

@@ -1,11 +1,12 @@
 """An agent's step, read from the shape of what its app reports."""
 
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
-from deepthought.apps.viewer.pane.activity import describe, reached
+from deepthought.apps.viewer.pane.activity import describe, reached, written
 
 PATCH = """*** Begin Patch
 *** Update File: web/page.ts
@@ -33,8 +34,8 @@ class ActivityTests(unittest.TestCase):
         who = ["-c", "user.name=t", "-c", "user.email=t@t"]
         subprocess.run(["git", *who, *arguments], cwd=cwd or self.here, check=True)
 
-    def step(self, value, tool="t", cwd=None):
-        return describe(tool, value, str(cwd or self.here), self.here)
+    def step(self, value, cwd=None):
+        return describe(value, str(cwd or self.here), self.here)
 
     def test_commands_say_what_they_do(self):
         for command, title, kind, files, folders in (
@@ -102,15 +103,42 @@ class ActivityTests(unittest.TestCase):
                 "Look for callers",
                 "other",
             ),
-            ({"seconds": 3}, "Uses wait long", "other"),
         ):
             with self.subTest(title):
-                step = self.step(
-                    value, tool="mcp__clock__waitLong" if "seconds" in value else "t"
-                )
+                step = self.step(value)
                 self.assertEqual(
                     (step["title"].lower(), step["kind"]), (title.lower(), kind)
                 )
+
+    def test_a_step_with_nothing_to_say_is_none(self):
+        self.assertIsNone(self.step({"seconds": 3}))
+        self.assertIsNone(self.step({}))
+
+    def test_a_command_is_said_in_the_agents_words(self):
+        script = "python - <<'EOF'\nopen('web/page.ts', 'w')\nEOF"
+        self.assertEqual(self.step({"command": script})["title"], "Runs python")
+        said = {"command": script, "description": "Show the new price"}
+        self.assertEqual(self.step(said)["title"], "Show the new price")
+        for command, title in (
+            ("cat > web/new.ts <<'EOF'\nx\nEOF", "Writes new.ts"),
+            ("cat api/main.go 2>/dev/null", "Reads main.go"),
+        ):
+            self.assertEqual(self.step({"command": command})["title"], title)
+
+    def test_what_a_command_wrote(self):
+        self.git("add", "-A")
+        self.git("commit", "-qm", "one")
+        (self.here / ".gitignore").write_text("*.log\n")
+        os.utime(self.here / ".gitignore", (1000, 1000))
+        (self.here / "web/page.ts").write_text("y\n")
+        (self.here / "web/new.ts").write_text("y\n")
+        (self.here / "web/out.log").write_text("y\n")
+        (self.here / "jobs/run.pyc").write_bytes(b"\0\1")
+        self.assertEqual(
+            sorted(written(str(self.here), self.here, 2000)),
+            ["web/new.ts", "web/page.ts"],
+        )
+        self.assertEqual(written("/", self.here.parent, 0), [])
 
     def test_only_places_of_the_workspace_count(self):
         outside = self.here.parent / "secret.txt"

@@ -211,11 +211,17 @@ class Session:
             self._changed()
         return step
 
-    def end(self, step, files=(), *, failed=False):
-        """That step ended, and came back with ``files``."""
+    def end(self, step, files=(), wrote=(), *, failed=False):
+        """That step ended, and came back with ``files``. One that ``wrote``
+        files was an edit of those, and only looked at the others."""
         with self._lock:
             step["state"] = "failed" if failed else "done"
             step["ended"] = self._clock()
+            if wrote:
+                files = [f for f in (*step["files"], *files) if f not in wrote]
+                step["kind"], step["files"] = "edit", list(wrote)
+            elif step["kind"] != "edit":
+                step["names"] = []  # Only an edit is drawn at what it names.
             step["places"] = [(file, None) for file in files]
             self._changed()
 

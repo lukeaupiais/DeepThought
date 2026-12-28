@@ -11,7 +11,7 @@ import time
 from collections import OrderedDict
 from pathlib import Path
 
-from .activity import describe, reached
+from .activity import describe, edit_title, reached, written
 from .session import Session
 
 # Calls kept to find out which chat made them, and for how long.
@@ -19,6 +19,8 @@ CALLS_KEPT = 50
 CALL_FRESH = 600
 STEPS_KEPT = 400
 CHATS_KEPT = 30
+# The app tells of a step while it runs, so the news may come a moment late.
+LATE = 1.0
 
 
 def own_tool(name):
@@ -40,6 +42,7 @@ class Chats:
         self._held = OrderedDict()  # the app's session -> Session
         self._told = set()  # the app's sessions whose agent knows the page
         self._events = OrderedDict()  # tool_use_id -> step, or None once over
+        self._began = {}  # tool_use_id of a step going on -> when it began
         self._calls = OrderedDict()  # call -> what a server was asked
         self._reported = []  # (when, tool, arguments, session) the app told
         self._servers = {}  # server -> the session it was last asked in
@@ -169,23 +172,42 @@ class Chats:
         if step is None:
             if ident in self._events and name == "PreToolUse":
                 return  # Its end came first.
-            described = describe(
-                event.get("tool_name"), event.get("tool_input"), cwd, self.workspace
-            )
+            described = describe(event.get("tool_input"), cwd, self.workspace)
+            if described is None:
+                return
             step = chat.begin(event.get("tool_name"), described)
+            if name == "PreToolUse":
+                self._began[ident] = time.time() - LATE
         self._events[ident] = step
         if name != "PreToolUse":
             files = reached(
                 step["kind"], event.get("tool_response"), cwd, self.workspace
             )
+            since = self._since(ident, event)
+            wrote = (
+                written(cwd, self.workspace, since)
+                if since and step["kind"] == "run"
+                else ()
+            )
+            if wrote and not (event.get("tool_input") or {}).get("description"):
+                step["title"] = edit_title(wrote)
             chat.end(
                 step,
                 [f for f in files if f not in step["files"]],
+                wrote,
                 failed=name == "PostToolUseFailure",
             )
             self._events[ident] = None
         while len(self._events) > STEPS_KEPT:
-            self._events.popitem(last=False)
+            old, _ = self._events.popitem(last=False)
+            self._began.pop(old, None)
+
+    def _since(self, ident, event):
+        """When a step that is now over began, or None when nothing says."""
+        began, took = self._began.pop(ident, None), event.get("duration_ms")
+        if isinstance(took, (int, float)):
+            return time.time() - took / 1000 - LATE
+        return began
 
     # ------------------------------------------------ from one server to another
 

@@ -54,8 +54,8 @@ and `DEEPTHOUGHT_GRAPH` (Convoy) to their full paths.
 - **Hooks:** the map learns of the agent's own steps from the app. For each
   one, the app runs `hooks/follow.py` (it needs `python3`), which passes the
   step to the map of the chat's folder, on this computer only. The map keeps names: of
-  files, of what was searched for, the first line of your message. It keeps no
-  file's text and no command's output. Codex and ChatGPT ask you once to review
+  files, of what was searched for, what the agent says a command is for, the
+  first line of your message. It keeps no file's text and no command's output. Codex and ChatGPT ask you once to review
   the hooks before they run; until you trust them (`/hooks` in the command
   line), the map shows DeepThought's own steps only.
 - **Code (Convoy):** a System view beside the code. Convoy starts
